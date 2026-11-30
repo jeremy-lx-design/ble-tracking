@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Scan data (large)
+data/scans/*
+!data/scans/.gitkeep
+
+# ESP-IDF
+firmware/**/build/
+firmware/**/sdkconfig.old
+firmware/**/managed_components/
+
+# Secrets
+*.env
+**/secrets.h
+**/wifi_credentials.*
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
