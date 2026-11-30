@@ -22,3 +22,6 @@ firmware/**/managed_components/
 .idea/
 Thumbs.db
 .DS_Store
+
+firmware/sdkconfig
+firmware/dependencies.lock

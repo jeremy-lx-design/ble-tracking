@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "node_config.c"
+        "ble.c"
+        "scanner.c"
+        "report.c"
+    INCLUDE_DIRS
+        "."
+        "../../proto"
+    REQUIRES
+        bt
+        nvs_flash
+        esp_timer
+        esp_system
+)

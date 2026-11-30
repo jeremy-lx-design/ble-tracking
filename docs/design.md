@@ -1,0 +1,231 @@
+# Design
+
+Status: draft. Everything here is versioned and expected to change until v1.
+
+## Components
+
+```
+                 BLE advertisements (anything nearby)
+                               │
+        ┌──────────────────────┼──────────────────────┐
+        ▼                      ▼                      ▼
+   ┌─────────┐            ┌─────────┐            ┌─────────┐
+   │ node A  │◄──beacon──►│ node B  │◄──beacon──►│ node C  │   ESP32-C6 / S3
+   └────┬────┘            └────┬────┘            └────┬────┘
+        │ Wi-Fi / MQTT         │                      │
+        └──────────────┬───────┴──────────────────────┘
+                       ▼
+                ┌─────────────┐        ┌──────────┐
+                │ MQTT broker │◄──────►│   hub    │  positioning (C)
+                └──────┬──────┘        └──────────┘
+                       │ MQTT (live view)
+                       ▼
+                ┌─────────────┐  BLE (config only)
+                │ desktop app │─────────────────────► nodes
+                └─────────────┘
+```
+
+- **node**: ESP32 firmware. Scans BLE, aggregates, publishes over MQTT.
+  Advertises its own beacon frame and a GATT config service.
+- **hub**: headless C daemon. Subscribes to node reports, estimates positions,
+  publishes positions back to MQTT. Runs anywhere (server, Pi, desktop).
+- **app**: desktop GUI (C, cimgui). Configures nodes over BLE; shows live
+  positions and node stats from MQTT.
+- **broker**: any MQTT 3.1.1 broker (e.g. mosquitto). Not part of this repo.
+
+BLE is only used for configuration. All detection data goes over Wi-Fi.
+
+## Node firmware
+
+ESP-IDF v5.5, C, NimBLE host. Single codebase for `esp32c6` and `esp32s3`.
+
+One 2.4 GHz radio is time-shared between Wi-Fi and BLE (ESP-IDF software
+coexistence). Wi-Fi runs with modem sleep (`WIFI_PS_MIN_MODEM`), which coex
+requires.
+
+### Tasks
+
+| Module        | Job                                                                 |
+|---------------|---------------------------------------------------------------------|
+| `node_config` | NVS-backed config struct, versioned, defaults, factory reset         |
+| `ble`         | NimBLE host init, GAP: concurrent scanning + advertising             |
+| `scanner`     | Advertisement callback → per-device aggregation table                |
+| `config_svc`  | GATT config service (RPC over two characteristics)                   |
+| `net`         | Wi-Fi station, reconnect/backoff, SNTP                               |
+| `reporter`    | MQTT client; publishes report batches, status, last will             |
+| `ui`          | Status LED, BOOT button (identify, factory reset)                    |
+
+### Scanning
+
+- Passive scan by default, duplicate filtering **off** (every advertisement
+  counts). Interval/window configurable; default 100 ms / 100 ms (100 %; coex
+  steals what Wi-Fi needs).
+- Each advertisement updates an entry keyed by `(addr, addr_type)`:
+  count, RSSI sum, RSSI min/max, last seen, and a hash of the advertisement
+  payload. The raw payload is kept so it can be sent when it changes.
+- Every report period (default 1 s) the table is flushed into one MQTT
+  message, then reset. Entries not seen for 30 s are evicted.
+- `rssi_min` (default −100 dBm) drops weak advertisements at the node, to save
+  bandwidth (the "sensitivity" setting).
+
+### Node beacon
+
+Every node advertises at a fixed interval (default 200 ms) so nodes hear each
+other. Node positions are known, so node-to-node RSSI keeps the hub's path-loss
+model calibrated all the time. Dedicated calibration points are optional
+(any node can be configured as beacon-only).
+
+Legacy connectable advertisement, public address:
+
+| AD type                  | Content                                                  |
+|--------------------------|----------------------------------------------------------|
+| Flags                    | `0x06`                                                   |
+| Manufacturer specific    | company `0xFFFF`, magic `"BT"`, see below                |
+| Complete local name      | node name (truncated to fit)                             |
+
+Manufacturer payload (after company ID, 6 bytes):
+
+| Offset | Size | Field                                                       |
+|--------|------|-------------------------------------------------------------|
+| 0      | 2    | magic `0x42 0x54` ("BT")                                    |
+| 2      | 1    | protocol version (`1`)                                      |
+| 3      | 1    | flags: bit0 adopted, bit1 wifi connected, bit2 mqtt connected |
+| 4      | 1    | measured TX power at 1 m (int8 dBm)                         |
+| 5      | 1    | role: 0 scanner+beacon, 1 beacon only                       |
+
+`0xFFFF` is the Bluetooth SIG "no company / testing" ID.
+
+The scan response contains the 128-bit config service UUID.
+
+## Config service (GATT)
+
+Base UUID `0c42xxxx-b856-4883-b4ea-73cd84d48ed6`.
+
+| UUID (xxxx) | Name | Props           | Purpose                               |
+|-------------|------|-----------------|---------------------------------------|
+| `0001`      | svc  | primary service |                                       |
+| `0002`      | rx   | write           | app → node request frames             |
+| `0003`      | tx   | notify          | node → app response / event frames    |
+
+### Framing
+
+Messages are UTF-8 JSON, split into frames that fit the negotiated ATT MTU:
+
+```
+byte 0: bit7 = final frame, bits0-6 = frame sequence (wraps)
+byte 1..: payload chunk
+```
+
+A message ends at a frame with bit7 set. Max message size 4 KiB.
+
+### RPC
+
+Request: `{"id": 7, "m": "wifi.set", "p": {...}}`
+Response: `{"id": 7, "r": {...}}` or `{"id": 7, "e": {"code": 3, "msg": "..."}}`
+Event (unsolicited): `{"ev": "wifi.scan", "p": {...}}`
+
+| Method           | Auth | Params / result                                             |
+|------------------|------|-------------------------------------------------------------|
+| `info`           | no   | → fw version, chip, MAC, name, adopted, system id, nonce    |
+| `adopt`          | no*  | `{system_id, key}` (only when unadopted)                    |
+| `auth`           | no   | `{mac}` = HMAC-SHA256(key, nonce)                           |
+| `identify`       | no   | blink LED for N seconds                                     |
+| `config.get`     | yes  | → full config (secrets omitted)                             |
+| `config.set`     | yes  | partial config object; applied and persisted                |
+| `wifi.scan`      | yes  | → list of SSIDs with RSSI / auth mode                       |
+| `stats`          | yes  | → uptime, heap, wifi rssi, mqtt state, adv/s, devices seen  |
+| `reboot`         | yes  |                                                             |
+| `factory_reset`  | yes  |                                                             |
+
+Config keys: `name`, `pos` (`[x,y,z]` m), `role`, `wifi.ssid`, `wifi.pass`,
+`mqtt.uri`, `mqtt.user`, `mqtt.pass`, `mqtt.prefix`, `scan.interval_ms`,
+`scan.window_ms`, `scan.active`, `scan.rssi_min`, `report.period_ms`,
+`beacon.interval_ms`, `beacon.tx_dbm`, `ntp.server`.
+
+The node stores its own position, so the hub learns where nodes are from the
+node's status messages. No separate registry is needed.
+
+### Security
+
+- **Adoption.** The app generates a random 32-byte system key and a system ID
+  the first time it runs. A node that hasn't been adopted accepts `adopt` from
+  anyone who can connect (the owner is expected to be holding it). After
+  adoption, every method marked "auth" requires an `auth` call on that
+  connection first.
+- **Auth.** Challenge-response: HMAC-SHA256 over a nonce chosen per
+  connection, so the key never goes over the air after adoption.
+- **Factory reset.** Hold BOOT for 10 s. This wipes the config and the key.
+- **Planned (before v1).** Encrypt the RPC payload with a session key from an
+  X25519 key exchange (the node's key published at adoption), so the Wi-Fi
+  password and system key can't be sniffed during adoption. Until then, adopt
+  and set Wi-Fi in a trusted RF environment.
+
+## MQTT
+
+Prefix default `bletrack`. `<sys>` = system ID, `<node>` = node MAC (12 hex).
+
+| Topic                              | Dir      | Retain | Payload                       |
+|------------------------------------|----------|--------|-------------------------------|
+| `<p>/<sys>/node/<node>/status`     | node→    | yes    | status JSON; LWT `{"online":false}` |
+| `<p>/<sys>/node/<node>/report`     | node→    | no     | report JSON (below)           |
+| `<p>/<sys>/device/<dev>/pos`       | hub→     | yes    | position estimate             |
+| `<p>/<sys>/hub/status`             | hub→     | yes    | hub status                    |
+
+Report (v1, JSON):
+
+```json
+{
+  "v": 1,
+  "t": 1764500000123,          // ms since epoch, window end (SNTP time)
+  "w": 1000,                   // window length ms
+  "d": [
+    {
+      "a": "c0ffee123456",     // address
+      "at": 1,                 // 0 public, 1 random
+      "n": 9,                  // advertisement count in window
+      "r": -67.4,              // mean RSSI dBm
+      "rmax": -61,
+      "adv": "0201061aff4c00..." // raw adv payload hex, only when changed
+    }
+  ]
+}
+```
+
+JSON for v1 so it's easy to debug with `mosquitto_sub`. A compact binary
+encoding can be added as `v: 2` if bandwidth turns out to matter.
+
+## Positioning (hub)
+
+Phase 1: log-distance path-loss model per node, with `RSSI@1m` and the path-loss
+exponent fitted online from node-to-node beacon pairs and calibration points.
+Weighted nonlinear least squares over the nodes that heard a device, then a
+smoothing filter per device (EKF or particle filter).
+
+Phase 2: floorplan-aware. Wall attenuation from `floorplan.json`, and
+fingerprinting from calibration points.
+
+Devices with rotating random addresses (phones) are tracked across rotations
+heuristically, using matching payload structure and position continuity.
+
+## Desktop app
+
+- C, cimgui (Dear ImGui) with the GLFW + OpenGL3 backend, built with CMake.
+- `blelink`: a thin BLE client layer with a C API, one native backend per OS:
+  - Linux: BlueZ over D-Bus (C)
+  - macOS: CoreBluetooth (Objective-C, one file)
+  - Windows: WinRT `Windows.Devices.Bluetooth` (C++/WinRT, one file)
+- MQTT client for the live view (library to be decided).
+- Screens: node list (nearby over BLE plus known over MQTT), adopt and
+  configure, node stats, live map with floorplan, nodes and devices.
+
+## Repo layout
+
+```
+proto/       shared C header: UUIDs, constants, beacon layout
+firmware/    ESP-IDF project
+app/         desktop app
+  blelink/   cross-platform BLE client layer
+hub/         positioning daemon
+floorplan/   floorplan tools
+docs/
+```
