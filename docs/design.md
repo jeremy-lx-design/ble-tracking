@@ -315,7 +315,6 @@ addresses, per-room probabilities.
 proto/       shared C header: UUIDs, constants, beacon layout
 firmware/    ESP-IDF project
 app/         desktop app
-  blelink/   cross-platform BLE client layer
 hub/         positioning daemon
 libs/        jcl-* libraries (git submodules)
 docs/

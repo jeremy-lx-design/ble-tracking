@@ -1,6 +1,0 @@
-numpy
-trimesh
-scipy
-shapely
-matplotlib
-scikit-learn

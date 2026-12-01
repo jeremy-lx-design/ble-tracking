@@ -1,0 +1,60 @@
+[submodule "libs/jcl-ble-decode"]
+	path = libs/jcl-ble-decode
+	url = https://github.com/jeremy-lx-design/jcl-ble-decode.git
+[submodule "libs/jcl-ble-observer"]
+	path = libs/jcl-ble-observer
+	url = https://github.com/jeremy-lx-design/jcl-ble-observer.git
+[submodule "libs/jcl-blelink"]
+	path = libs/jcl-blelink
+	url = https://github.com/jeremy-lx-design/jcl-blelink.git
+[submodule "libs/jcl-deskui"]
+	path = libs/jcl-deskui
+	url = https://github.com/jeremy-lx-design/jcl-deskui.git
+[submodule "libs/jcl-devhost"]
+	path = libs/jcl-devhost
+	url = https://github.com/jeremy-lx-design/jcl-devhost.git
+[submodule "libs/jcl-devhost-ui"]
+	path = libs/jcl-devhost-ui
+	url = https://github.com/jeremy-lx-design/jcl-devhost-ui.git
+[submodule "libs/jcl-devrpc"]
+	path = libs/jcl-devrpc
+	url = https://github.com/jeremy-lx-design/jcl-devrpc.git
+[submodule "libs/jcl-esp-base"]
+	path = libs/jcl-esp-base
+	url = https://github.com/jeremy-lx-design/jcl-esp-base.git
+[submodule "libs/jcl-esp-boards"]
+	path = libs/jcl-esp-boards
+	url = https://github.com/jeremy-lx-design/jcl-esp-boards.git
+[submodule "libs/jcl-esp-connect"]
+	path = libs/jcl-esp-connect
+	url = https://github.com/jeremy-lx-design/jcl-esp-connect.git
+[submodule "libs/jcl-esp-displays"]
+	path = libs/jcl-esp-displays
+	url = https://github.com/jeremy-lx-design/jcl-esp-displays.git
+[submodule "libs/jcl-esp-ui"]
+	path = libs/jcl-esp-ui
+	url = https://github.com/jeremy-lx-design/jcl-esp-ui.git
+[submodule "libs/jcl-fonts"]
+	path = libs/jcl-fonts
+	url = https://github.com/jeremy-lx-design/jcl-fonts.git
+[submodule "libs/jcl-json"]
+	path = libs/jcl-json
+	url = https://github.com/jeremy-lx-design/jcl-json.git
+[submodule "libs/jcl-mqtt"]
+	path = libs/jcl-mqtt
+	url = https://github.com/jeremy-lx-design/jcl-mqtt.git
+[submodule "libs/jcl-ota"]
+	path = libs/jcl-ota
+	url = https://github.com/jeremy-lx-design/jcl-ota.git
+[submodule "libs/jcl-rftrack"]
+	path = libs/jcl-rftrack
+	url = https://github.com/jeremy-lx-design/jcl-rftrack.git
+[submodule "libs/jcl-scene"]
+	path = libs/jcl-scene
+	url = https://github.com/jeremy-lx-design/jcl-scene.git
+[submodule "libs/jcl-scene-editor"]
+	path = libs/jcl-scene-editor
+	url = https://github.com/jeremy-lx-design/jcl-scene-editor.git
+[submodule "libs/jcl-settings"]
+	path = libs/jcl-settings
+	url = https://github.com/jeremy-lx-design/jcl-settings.git
