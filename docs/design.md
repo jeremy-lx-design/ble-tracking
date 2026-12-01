@@ -192,6 +192,11 @@ Prefix default `bletrack`. `<sys>` = system ID, `<node>` = node MAC (12 hex).
 |------------------------------------|----------|--------|-------------------------------|
 | `<p>/<sys>/node/<node>/status`     | node→    | yes    | status JSON (QoS 0, every 30 s); LWT `{"online":false}` |
 | `<p>/<sys>/node/<node>/report`     | node→    | no     | report JSON (below)           |
+| `<p>/<sys>/node/<node>/cmd`        | →node    | no     | signed RPC request (below)    |
+| `<p>/<sys>/node/<node>/rsp`        | node→    | no     | RPC response                  |
+| `<p>/<sys>/node/<node>/ota`        | node→    | no     | update progress `{"state","pct","msg"}` |
+| `<p>/<sys>/node/<node>/ota/req`    | node→    | no     | chunk request `{"off","len"}` |
+| `<p>/<sys>/node/<node>/ota/data`   | →node    | no     | chunk: 4-byte LE offset + data |
 | `<p>/<sys>/hub/state`              | hub→     | no     | model, nodes, links, devices (1 Hz) |
 | `<p>/<sys>/hub/status`             | hub→     | yes    | `{"online":bool}` (LWT)       |
 
@@ -220,6 +225,39 @@ the same `t`; the last part carries `"end": true`.
 
 JSON for v1 so it's easy to debug with `mosquitto_sub`. A compact binary
 encoding can be added as `v: 2` if bandwidth turns out to matter.
+
+## Remote management and updates
+
+Adopted nodes are managed over MQTT, so a node only has to be within Bluetooth
+range of a computer once, for adoption.
+
+**Signed RPC.** The same methods as the BLE config service, sent on
+`.../cmd` as
+
+```json
+{"msg": "{\"id\":7,\"m\":\"config.set\",\"p\":{...},\"ts\":1764500000123}",
+ "mac": "<hex HMAC-SHA256(system key, msg)>"}
+```
+
+The node drops anything with a bad signature, and anything whose `ts` (epoch
+ms) isn't strictly greater than the last accepted one or is more than 5
+minutes from its SNTP clock (replay protection). Responses go to `.../rsp`.
+MQTT itself is unencrypted: run the broker on a trusted network (TLS is
+planned).
+
+**OTA.** Two app slots (`partitions.csv`, 2 x 1.9 MB) with bootloader
+rollback:
+
+1. `ota.start {"size", "sha256"}` (signed).
+2. The node erases the inactive slot and pulls the image in 4 KB chunks:
+   request on `.../ota/req`, data on `.../ota/data`. Whoever started the
+   update (the app) serves the chunks; no HTTP server or firewall rule needed.
+3. SHA-256 must match the signed value; the node switches slots and reboots.
+4. The new image has 5 minutes to reach the broker; then it marks itself valid.
+   Otherwise the bootloader returns to the previous image.
+
+The flash layout (bootloader + partition table) can only be changed over USB,
+so nodes flashed before OTA support need one last USB flash.
 
 ## Positioning
 

@@ -79,6 +79,13 @@ yet; the hub builds everywhere.
 6. *Map*, *Devices* and *Links* show live data. *Record* saves every node
    message to a JSONL file in the app's config folder.
 
+Nodes only need to be in Bluetooth range for adoption. After that, *On the
+network* in the app lists every node with its firmware version: *Configure*
+opens the same settings over MQTT (signed with the system key), and *Update*
+/ *Update all* push the firmware selected under *Firmware* over the air
+(`firmware/build/bletrack-node.bin`), with automatic rollback if the new image
+doesn't come up.
+
 The app runs the tracking engine itself, so no hub is needed to see positions.
 Run the hub to publish positions for other consumers:
 
