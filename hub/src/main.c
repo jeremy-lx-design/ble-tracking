@@ -16,6 +16,7 @@
 #endif
 
 #include "cJSON.h"
+#include "floorplan.h"
 #include "mqtt.h"
 #include "tracker.h"
 
@@ -62,7 +63,7 @@ static void sleep_ms(int ms)
 }
 
 typedef struct {
-    const char *broker, *user, *pass, *prefix, *system, *record;
+    const char *broker, *user, *pass, *prefix, *system, *record, *floorplan;
     int         interval_ms;
     tracker_t   trk;
     FILE       *rec;
@@ -77,6 +78,7 @@ static void usage(void)
             "  --prefix P               topic prefix (default bletrack)\n"
             "  --interval MS            state publish period (default 1000)\n"
             "  --record FILE            append every node message to FILE (JSONL)\n"
+            "  --floorplan FILE         floorplan.json or .scene.json (walls / objects in the model)\n"
             "  --default-p0 DBM         RSSI at 1 m for unknown devices (default -59)\n"
             "  --device-z M             assumed device height (default 1.0)\n");
 }
@@ -115,6 +117,7 @@ int main(int argc, char **argv)
         else if (ARG("--prefix")) h.prefix = v;
         else if (ARG("--system")) h.system = v;
         else if (ARG("--record")) h.record = v;
+        else if (ARG("--floorplan")) h.floorplan = v;
         else if (ARG("--interval")) h.interval_ms = atoi(v);
         else if (ARG("--default-p0")) h.trk.params.default_p0 = atof(v);
         else if (ARG("--device-z")) h.trk.params.device_z = atof(v);
@@ -134,6 +137,17 @@ int main(int argc, char **argv)
             fprintf(stderr, "can't open %s\n", h.record);
             return 1;
         }
+    }
+    static floorplan_t fp;
+    if (h.floorplan) {
+        char err[200];
+        if (!fp_load(&fp, h.floorplan, err, sizeof(err))) {
+            fprintf(stderr, "floorplan: %s (%s)", err, h.floorplan);
+            return 1;
+        }
+        trk_set_geometry(&h.trk, &fp);
+        fprintf(stderr, "floorplan: %d walls, %d objects", fp.n_walls, fp.n_objects);
+        fputc(10, stderr);
     }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);

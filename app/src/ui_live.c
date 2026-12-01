@@ -44,6 +44,20 @@ struct live {
     bool               placing;
     bool               show_nodes_est;
     bool               show_unplaced;
+    int                map_filter;    /* 0 tracked, 1 heard by 3+, 2 all */
+    int                placing_known; /* 1-based tracked index being placed */
+    char               sel[13];       /* selected device (heatmap) */
+
+    /* calibration */
+    trk_cal_t         *cal;
+    int                n_cal;
+    int                cal_beacon;    /* index into the beacon choices */
+    int                cal_point;     /* index into floorplan calibration points, -1 custom */
+    float              cal_pos[3];
+    int                cal_secs;
+    double             cal_until;     /* capturing until (0 = idle) */
+    char               cal_addr[13];
+    char               cal_msg[160];
 
     /* devices */
     char               filter[64];
@@ -72,11 +86,13 @@ static void load_floorplan(live_t *l)
     if (!l->set->floorplan[0]) {
         return;
     }
+    trk_set_geometry(&l->trk, NULL);
     if (!fp_load(&l->fp, l->set->floorplan, l->fp_msg, sizeof(l->fp_msg))) {
         return;
     }
-    snprintf(l->fp_msg, sizeof(l->fp_msg), "%d walls, %d calibration points, %d node markers", l->fp.n_walls,
-             l->fp.n_points, l->fp.n_nodes);
+    trk_set_geometry(&l->trk, &l->fp);
+    snprintf(l->fp_msg, sizeof(l->fp_msg), "%d walls, %d objects, %d calibration points, %d node markers",
+             l->fp.n_walls, l->fp.n_objects, l->fp.n_points, l->fp.n_nodes);
     l->view_init = false;
 }
 
@@ -89,8 +105,13 @@ live_t *live_create(settings_t *set, const bt_system_t *sys)
     trk_init(&l->trk);
     l->min_rssi = -100;
     l->show_unplaced = true;
+    l->map_filter = set->n_tracked ? 0 : 1;
+    l->cal = calloc(TRK_MAX_CAL, sizeof(trk_cal_t));
+    l->cal_point = -1;
+    l->cal_secs = 20;
     snprintf(l->status, sizeof(l->status), "not connected");
     load_floorplan(l);
+    live_load_calibration(l);
     l->want = set->autoconnect && set->broker[0];
     if (set->firmware[0]) {
         char err[200];
@@ -109,6 +130,7 @@ void live_destroy(live_t *l)
     trk_free(&l->trk);
     fp_free(&l->fp);
     fwimage_free(&l->fw);
+    free(l->cal);
     free(l);
 }
 
@@ -408,11 +430,12 @@ static void device_tooltip(const live_t *l, const trk_device_t *d)
     igBeginTooltip();
     igText("%s", dev_label(d, lab, sizeof(lab)));
     igTextDisabled("%s (%s)", d->addr, d->addr_type ? "random" : "public");
-    if (d->has_pos) igText("pos %.2f, %.2f  +/- %.2f m  (%d nodes)", d->pos[0], d->pos[1], d->err, d->used);
-    igText("P0 %d dBm%s", d->p0, d->p0_known ? "" : " (default)");
+    if (d->has_pos) igText("pos %.2f, %.2f  +/- %.2f m", d->pos[0], d->pos[1], d->err);
+    igText("heard by %d node%s, not heard by %d", d->used, d->used == 1 ? "" : "s", d->missing);
+    if (d->p0_known) igText("advertised RSSI at 1 m: %d dBm", d->p0);
     for (int k = 0; k < l->trk.n_nodes; k++) {
         const trk_link_t *ln = &d->links[k];
-        if (ln->used && l->now - ln->last_seen <= l->trk.params.link_timeout) {
+        if (ln->used && l->now - ln->last_seen <= l->trk.params.link_fresh) {
             const char *nm = l->trk.nodes[k].name[0] ? l->trk.nodes[k].name : l->trk.nodes[k].id;
             igText("  %-20s %6.1f dBm", nm, ln->ema);
         }
@@ -420,65 +443,189 @@ static void device_tooltip(const live_t *l, const trk_device_t *d)
     igEndTooltip();
 }
 
+static int fresh_nodes(const live_t *l, const trk_device_t *d)
+{
+    int n = 0;
+    for (int k = 0; k < l->trk.n_nodes; k++) {
+        const trk_link_t *ln = &d->links[k];
+        if (ln->used && l->now - ln->last_seen <= l->trk.params.link_fresh) n++;
+    }
+    return n;
+}
+
+static bool show_device(const live_t *l, const trk_device_t *d, const tracked_t *tr)
+{
+    if (d->node >= 0) return l->show_nodes_est;
+    switch (l->map_filter) {
+    case 0: return tr != NULL;
+    case 1: return tr != NULL || d->used >= 3;
+    default: return true;
+    }
+}
+
+static void draw_heatmap(live_t *l, ImDrawList *dl, const view_t *v, const trk_device_t *d)
+{
+    const trk_grid_t *g = &l->trk.grid;
+    if (!d->post || !g->inside) return;
+    int nc = g->nx * g->ny;
+    float pmax = 0;
+    for (int c = 0; c < nc; c++) if (d->post[c] > pmax) pmax = d->post[c];
+    if (pmax <= 0) return;
+    for (int c = 0; c < nc; c++) {
+        float p = d->post[c] / pmax;
+        if (p < 0.03f) continue;
+        double x = g->x0 + (c % g->nx) * g->cell, y = g->y0 + (c / g->nx) * g->cell;
+        ImVec2_c a = w2s(v, x, y + g->cell), b = w2s(v, x + g->cell, y);
+        unsigned alpha = (unsigned)(30 + 180 * p);
+        ImDrawList_AddRectFilled(dl, a, b, RGBA(255, 120, 40, alpha), 0, 0);
+    }
+}
+
+static void draw_tracked_panel(live_t *l)
+{
+    igSeparatorText("Tracked devices");
+    if (!l->set->n_tracked) {
+        igTextWrapped("None yet. Tick 'Track' on devices in the Devices tab (things whose location you know: "
+                      "TV, speaker, a tag...), then set where they really are here.");
+        return;
+    }
+    double sum_err = 0;
+    int n_err = 0;
+    for (int i = 0; i < l->set->n_tracked; i++) {
+        tracked_t *tr = &l->set->tracked[i];
+        const trk_device_t *d = trk_find_device(&l->trk, tr->addr);
+        igPushID_Int(i);
+        bool sel = strcmp(l->sel, tr->addr) == 0;
+        char lab[64];
+        snprintf(lab, sizeof(lab), "%s##sel", tr->label[0] ? tr->label : tr->addr);
+        if (igSelectable_Bool(lab, sel, 0, V2(0, 0))) {
+            snprintf(l->sel, sizeof(l->sel), "%s", sel ? "" : tr->addr);
+        }
+        if (!d) {
+            igTextDisabled("  not seen");
+        } else {
+            char line[96];
+            int n = snprintf(line, sizeof(line), "  %d nodes", d->used);
+            if (d->has_pos && tr->has_pos) {
+                double e = hypot(d->pos[0] - tr->pos[0], d->pos[1] - tr->pos[1]);
+                snprintf(line + n, sizeof(line) - n, ", error %.1f m (+/-%.1f)", e, d->err);
+                sum_err += e;
+                n_err++;
+            } else if (d->has_pos) {
+                snprintf(line + n, sizeof(line) - n, ", +/-%.1f m", d->err);
+            }
+            igTextDisabled("%s", line);
+        }
+        if (sel) {
+            igSetNextItemWidth(-1);
+            if (igInputTextWithHint("##label", "label", tr->label, sizeof(tr->label), 0, NULL, NULL)) settings_save(l->set);
+            bool placing = l->placing_known == i + 1;
+            if (igSmallButton(placing ? "Click the map (Esc)" : tr->has_pos ? "Move known position" : "Set known position")) {
+                l->placing_known = placing ? 0 : i + 1;
+                l->placing = false;
+            }
+            if (tr->has_pos) {
+                igSameLine(0, -1);
+                if (igSmallButton("Clear")) { tr->has_pos = false; settings_save(l->set); }
+                float z = (float)tr->pos[2];
+                igSetNextItemWidth(120);
+                if (igInputFloat("height (m)", &z, 0.1f, 0.5f, "%.2f", 0)) { tr->pos[2] = z; settings_save(l->set); }
+            }
+            igSameLine(0, -1);
+            if (igSmallButton("Untrack")) {
+                l->sel[0] = '\0';
+                settings_untrack(l->set, tr->addr);
+                settings_save(l->set);
+                igPopID();
+                break;
+            }
+        }
+        igPopID();
+    }
+    if (n_err) {
+        igSpacing();
+        igText("Mean error: %.2f m over %d device%s", sum_err / n_err, n_err, n_err > 1 ? "s" : "");
+    }
+}
+
 bool live_draw_map(live_t *l, const char *place_id, const char *place_name, double out_xy[2])
 {
     bool placed = false;
+    const trk_device_t *seld = l->sel[0] ? trk_find_device(&l->trk, l->sel) : NULL;
     if (igButton("Fit", V2(0, 0))) l->view_init = false;
     igSameLine(0, -1);
-    igCheckbox("Node self-estimates", &l->show_nodes_est);
-    if (igIsItemHovered(0)) igSetTooltip("Where the model places each node from the others' RSSI.\nCompare with its real position to judge accuracy.");
+    static const char *filters[] = { "Tracked only", "Heard by 3+ nodes", "All devices" };
+    igSetNextItemWidth(160);
+    igCombo_Str_arr("##filter", &l->map_filter, filters, 3, -1);
     igSameLine(0, -1);
-    igCheckbox("Devices without position", &l->show_unplaced);
+    igCheckbox("Node self-estimates", &l->show_nodes_est);
+    if (igIsItemHovered(0)) igSetTooltip("Where the model places each node from the others' signals.\nCompare with its real position to judge accuracy.");
     if (place_id) {
         igSameLine(0, -1);
         char lab[80];
         snprintf(lab, sizeof(lab), l->placing ? "Click the map to place %s (Esc)" : "Place %s", place_name);
-        if (igButton(lab, V2(0, 0))) l->placing = !l->placing;
+        if (igButton(lab, V2(0, 0))) { l->placing = !l->placing; l->placing_known = 0; }
     } else {
         l->placing = false;
     }
     igSameLine(0, -1);
-    igTextDisabled("model n=%.2f b=%+.1f (%s)", l->trk.model.n, l->trk.model.b, l->trk.model.fit);
+    igTextDisabled("model %s, n=%.2f, rms %.1f dB", l->trk.model.fit, l->trk.model.n, l->trk.model.rmse);
 
+    ImVec2_c full = igGetContentRegionAvail();
+    float side = 290;
+    if (full.x < 400) side = 0;
+    if (igBeginChild_Str("mapview", V2(full.x - side - (side ? 8 : 0), 0), 0, ImGuiWindowFlags_NoScrollbar)) {
     ImVec2_c avail = igGetContentRegionAvail();
-    if (avail.x < 50 || avail.y < 50) return false;
+    if (avail.x > 50 && avail.y > 50) {
     ImVec2_c origin = igGetCursorScreenPos();
     igInvisibleButton("map", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     bool hovered = igIsItemHovered(0);
     bool active = igIsItemActive();
     ImGuiIO *io = igGetIO_Nil();
+    bool placing_any = l->placing || l->placing_known;
 
     if (!l->view_init) fit_view(l, avail);
     view_t v = { origin, avail, l->cx, l->cy, l->scale };
 
-    /* interaction */
     if (hovered && io->MouseWheel != 0) {
         double wx, wy;
         s2w(&v, io->MousePos, &wx, &wy);
         double f = pow(1.15, io->MouseWheel);
         l->scale = fmin(fmax(l->scale * f, 5), 2000);
-        /* keep the point under the cursor fixed */
         l->cx = wx - (io->MousePos.x - origin.x - avail.x / 2) / l->scale;
         l->cy = wy + (io->MousePos.y - origin.y - avail.y / 2) / l->scale;
         v.cx = l->cx; v.cy = l->cy; v.s = l->scale;
     }
     if (active && (igIsMouseDragging(ImGuiMouseButton_Right, 0) ||
-                   (!l->placing && igIsMouseDragging(ImGuiMouseButton_Left, 2)))) {
+                   (!placing_any && igIsMouseDragging(ImGuiMouseButton_Left, 2)))) {
         l->cx -= io->MouseDelta.x / l->scale;
         l->cy += io->MouseDelta.y / l->scale;
         v.cx = l->cx; v.cy = l->cy;
     }
-    if (l->placing && hovered) {
+    if (placing_any && hovered) {
         igSetMouseCursor(ImGuiMouseCursor_Hand);
         if (igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) {
-            s2w(&v, io->MousePos, &out_xy[0], &out_xy[1]);
-            out_xy[0] = round(out_xy[0] * 100) / 100;
-            out_xy[1] = round(out_xy[1] * 100) / 100;
-            placed = true;
-            l->placing = false;
+            double wx, wy;
+            s2w(&v, io->MousePos, &wx, &wy);
+            wx = round(wx * 100) / 100;
+            wy = round(wy * 100) / 100;
+            if (l->placing) {
+                out_xy[0] = wx;
+                out_xy[1] = wy;
+                placed = true;
+                l->placing = false;
+            } else if (l->placing_known > 0 && l->placing_known <= l->set->n_tracked) {
+                tracked_t *tr = &l->set->tracked[l->placing_known - 1];
+                if (!tr->has_pos) tr->pos[2] = l->trk.params.device_z;
+                tr->pos[0] = wx;
+                tr->pos[1] = wy;
+                tr->has_pos = true;
+                settings_save(l->set);
+                l->placing_known = 0;
+            }
         }
     }
-    if (l->placing && igIsKeyPressed_Bool(ImGuiKey_Escape, false)) l->placing = false;
+    if (placing_any && igIsKeyPressed_Bool(ImGuiKey_Escape, false)) { l->placing = false; l->placing_known = 0; }
 
     ImDrawList *dl = igGetWindowDrawList();
     ImVec2_c br = V2(origin.x + avail.x, origin.y + avail.y);
@@ -491,32 +638,34 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
     s2w(&v, origin, &x0, &y1);
     s2w(&v, br, &x1, &y0);
     for (double gx = floor(x0 / step) * step; gx <= x1; gx += step) {
-        ImU32 c = fabs(gx) < 1e-9 ? RGBA(90, 90, 110, 255) : RGBA(45, 45, 52, 255);
-        ImDrawList_AddLine(dl, w2s(&v, gx, y0), w2s(&v, gx, y1), c, 1, 0);
+        ImDrawList_AddLine(dl, w2s(&v, gx, y0), w2s(&v, gx, y1), RGBA(45, 45, 52, 255), 1, 0);
     }
     for (double gy = floor(y0 / step) * step; gy <= y1; gy += step) {
-        ImU32 c = fabs(gy) < 1e-9 ? RGBA(90, 90, 110, 255) : RGBA(45, 45, 52, 255);
-        ImDrawList_AddLine(dl, w2s(&v, x0, gy), w2s(&v, x1, gy), c, 1, 0);
+        ImDrawList_AddLine(dl, w2s(&v, x0, gy), w2s(&v, x1, gy), RGBA(45, 45, 52, 255), 1, 0);
     }
     char sc[32];
     snprintf(sc, sizeof(sc), "grid %.0f m", step);
     ImDrawList_AddText_Vec2(dl, V2(origin.x + 6, br.y - 18), RGBA(110, 110, 120, 255), sc, NULL);
 
-    /* floorplan */
-    for (int i = 0; i < l->fp.n_rooms; i++) {
-        const fp_room_t *r = &l->fp.rooms[i];
-        ImVec2_c pts[256];
-        int n = r->n < 256 ? r->n : 256;
-        double cxr = 0, cyr = 0;
-        for (int k = 0; k < n; k++) {
-            pts[k] = w2s(&v, r->pts[2 * k], r->pts[2 * k + 1]);
-            cxr += r->pts[2 * k];
-            cyr += r->pts[2 * k + 1];
+    /* probability of the selected device */
+    if (seld) draw_heatmap(l, dl, &v, seld);
+
+    /* objects (faint), walls, calibration points */
+    for (int i = 0; i < l->fp.n_objects; i++) {
+        const fp_object_t *o = &l->fp.objects[i];
+        ImU32 oc = RGBA(70, 70, 80, 255);
+        if (o->cylinder) {
+            ImDrawList_AddCircle(dl, w2s(&v, o->center[0], o->center[1]), (float)(o->size[0] / 2 * v.s), oc, 0, 1, 0);
+            continue;
         }
-        ImDrawList_AddPolyline(dl, pts, n, RGBA(70, 70, 90, 255), 1, ImDrawFlags_Closed);
-        if (r->name[0]) {
-            ImDrawList_AddText_Vec2(dl, w2s(&v, cxr / n, cyr / n), RGBA(100, 100, 120, 255), r->name, NULL);
+        double c = cos(o->yaw * 3.14159265 / 180), s = sin(o->yaw * 3.14159265 / 180);
+        double hx = o->size[0] / 2, hy = o->size[1] / 2;
+        ImVec2_c pts[4];
+        for (int k = 0; k < 4; k++) {
+            double sx = (k == 0 || k == 3) ? hx : -hx, sy = k < 2 ? hy : -hy;
+            pts[k] = w2s(&v, o->center[0] + c * sx - s * sy, o->center[1] + s * sx + c * sy);
         }
+        ImDrawList_AddPolyline(dl, pts, 4, oc, 1, ImDrawFlags_Closed);
     }
     for (int i = 0; i < l->fp.n_walls; i++) {
         const fp_wall_t *w = &l->fp.walls[i];
@@ -535,19 +684,30 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
     float best = 10;
     for (int i = 0; i < l->trk.n_devs; i++) {
         const trk_device_t *d = &l->trk.devs[i];
-        if (!d->has_pos || d->used == 0) continue;
+        const tracked_t *tr = settings_tracked(l->set, d->addr);
+        if (!d->has_pos || !show_device(l, d, tr)) continue;
         bool is_node = d->node >= 0;
-        if (is_node && !l->show_nodes_est) continue;
-        if (!is_node && !l->show_unplaced && d->used < 3) continue;
         ImVec2_c c = w2s(&v, d->pos[0], d->pos[1]);
+        ImU32 col = is_node ? RGBA(120, 220, 140, 255) : tr ? RGBA(255, 210, 70, 255) : RGBA(90, 170, 250, 255);
+        if (d->used < 3 && !tr && !is_node) col = (col & 0x00ffffff) | 0x70000000;
+        bool selected = d == seld;
         float r = (float)(d->err * v.s);
-        ImU32 col = is_node ? RGBA(120, 220, 140, 255) : d->kind == TRK_KIND_IBEACON ? RGBA(240, 200, 80, 255)
-                                                                                    : RGBA(90, 170, 250, 255);
-        if (r > 4 && r < 4000) ImDrawList_AddCircle(dl, c, r, (col & 0x00ffffff) | 0x40000000, 0, 1, 0);
-        if (is_node) {
-            ImDrawList_AddCircle(dl, c, 5, col, 0, 2, 0);
-        } else {
-            ImDrawList_AddCircleFilled(dl, c, 4, col, 0);
+        if ((tr || selected) && r > 4 && r < 4000) ImDrawList_AddCircle(dl, c, r, (col & 0x00ffffff) | 0x50000000, 0, 1, 0);
+        if (is_node) ImDrawList_AddCircle(dl, c, 5, col, 0, 2, 0);
+        else ImDrawList_AddCircleFilled(dl, c, tr ? 6.0f : 4.0f, col, 0);
+        if (selected) ImDrawList_AddCircle(dl, c, 9, RGBA(255, 255, 255, 255), 0, 2, 0);
+        if (tr) {
+            const char *name = tr->label[0] ? tr->label : tr->addr;
+            ImDrawList_AddText_Vec2(dl, V2(c.x + 8, c.y - 7), RGBA(255, 220, 120, 255), name, NULL);
+            if (tr->has_pos) {
+                ImVec2_c k = w2s(&v, tr->pos[0], tr->pos[1]);
+                ImDrawList_AddLine(dl, k, c, RGBA(255, 210, 70, 140), 1, 0);
+                ImVec2_c dm[4] = { V2(k.x, k.y - 7), V2(k.x + 7, k.y), V2(k.x, k.y + 7), V2(k.x - 7, k.y) };
+                ImDrawList_AddPolyline(dl, dm, 4, RGBA(255, 210, 70, 255), 2, ImDrawFlags_Closed);
+                char e[24];
+                snprintf(e, sizeof(e), "%.1f m", hypot(d->pos[0] - tr->pos[0], d->pos[1] - tr->pos[1]));
+                ImDrawList_AddText_Vec2(dl, V2((k.x + c.x) / 2 + 4, (k.y + c.y) / 2), RGBA(255, 220, 120, 200), e, NULL);
+            }
         }
         if (hovered) {
             float dx = io->MousePos.x - c.x, dy = io->MousePos.y - c.y;
@@ -566,7 +726,7 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         if (sel) ImDrawList_AddRect(dl, V2(c.x - 9, c.y - 9), V2(c.x + 9, c.y + 9), RGBA(255, 255, 255, 255), 2, 2, 0);
         ImDrawList_AddText_Vec2(dl, V2(c.x + 9, c.y - 8), RGBA(220, 220, 220, 255), n->name[0] ? n->name : n->id, NULL);
     }
-    if (l->placing && hovered) {
+    if (placing_any && hovered) {
         double wx, wy;
         s2w(&v, io->MousePos, &wx, &wy);
         char t[48];
@@ -575,10 +735,41 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
     }
     ImDrawList_PopClipRect(dl);
 
-    if (hover && !l->placing) device_tooltip(l, hover);
+    /* click a device to select it (and see its probability map) */
+    if (hovered && !placing_any && igIsMouseReleased_Nil(ImGuiMouseButton_Left) &&
+        !igIsMouseDragging(ImGuiMouseButton_Left, 2)) {
+        ImVec2_c dd = igGetMouseDragDelta(ImGuiMouseButton_Left, 0);
+        if (fabsf(dd.x) + fabsf(dd.y) < 3) snprintf(l->sel, sizeof(l->sel), "%s", hover ? hover->addr : "");
+    }
+    if (hover && !placing_any) device_tooltip(l, hover);
+    }
+    }
+    igEndChild();
+
+    if (side) {
+        igSameLine(0, 8);
+        if (igBeginChild_Str("mapside", V2(0, 0), ImGuiChildFlags_Borders, 0)) {
+            draw_tracked_panel(l);
+            if (seld && !settings_tracked(l->set, seld->addr)) {
+                char lab[64];
+                igSeparatorText("Selected");
+                igText("%s", dev_label(seld, lab, sizeof(lab)));
+                igTextDisabled("%s, %d nodes", seld->addr, seld->used);
+                if (igSmallButton("Track this device")) {
+                    tracked_t *tr = settings_track(l->set, seld->addr);
+                    if (tr) {
+                        dev_label(seld, tr->label, sizeof(tr->label));
+                        settings_save(l->set);
+                    }
+                }
+            }
+            igSpacing();
+            igTextDisabled("Click a device to see where it could be (orange = more likely).");
+        }
+        igEndChild();
+    }
     return placed;
 }
-
 /* ------------------------------------------------------------------ */
 /* Devices                                                             */
 
@@ -588,7 +779,7 @@ static double best_rssi(const live_t *l, const trk_device_t *d, int *count)
     int n = 0;
     for (int k = 0; k < l->trk.n_nodes; k++) {
         const trk_link_t *ln = &d->links[k];
-        if (ln->used && l->now - ln->last_seen <= l->trk.params.link_timeout) {
+        if (ln->used && l->now - ln->last_seen <= l->trk.params.link_fresh) {
             n++;
             if (ln->ema > b) b = ln->ema;
         }
@@ -623,7 +814,8 @@ void live_draw_devices(live_t *l)
         const trk_device_t *d = &l->trk.devs[i];
         int cnt;
         double br = best_rssi(l, d, &cnt);
-        if (cnt == 0 || br < l->min_rssi) continue;
+        bool tracked = settings_tracked(l->set, d->addr) != NULL;
+        if (!tracked && (cnt == 0 || br < l->min_rssi)) continue;
         if (l->only_pos && !d->has_pos) continue;
         if (l->filter[0]) {
             const char *co = trk_company_name(d->company);
@@ -635,10 +827,13 @@ void live_draw_devices(live_t *l)
     qsort(idx, (size_t)n, sizeof(int), cmp_dev);
 
     igText("%d devices", n);
+    igSameLine(0, -1);
+    igTextDisabled("(tick Track for devices you know the location of; 'r' = random address, may change)");
     ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV |
                          ImGuiTableFlags_SizingStretchProp;
-    if (igBeginTable("devs", 7, tf, V2(0, 0), 0)) {
+    if (igBeginTable("devs", 8, tf, V2(0, 0), 0)) {
         igTableSetupScrollFreeze(0, 1);
+        igTableSetupColumn("Track", 0, 0.6f, 0);
         igTableSetupColumn("Device", 0, 3, 0);
         igTableSetupColumn("Address", 0, 2, 0);
         igTableSetupColumn("Kind", 0, 1.5f, 0);
@@ -652,9 +847,24 @@ void live_draw_devices(live_t *l)
             int cnt;
             double br = best_rssi(l, d, &cnt);
             char lab[64];
+            tracked_t *tr = settings_tracked(l->set, d->addr);
+            igPushID_Str(d->addr);
             igTableNextRow(0, 0);
             igTableNextColumn();
-            igTextUnformatted(dev_label(d, lab, sizeof(lab)), NULL);
+            bool on = tr != NULL;
+            if (igCheckbox("##t", &on)) {
+                if (on) {
+                    tracked_t *t = settings_track(l->set, d->addr);
+                    if (t) dev_label(d, t->label, sizeof(t->label));
+                } else {
+                    settings_untrack(l->set, d->addr);
+                }
+                settings_save(l->set);
+                tr = settings_tracked(l->set, d->addr);
+            }
+            igTableNextColumn();
+            if (tr && tr->label[0]) igTextColored(V4(1, 0.85, 0.4, 1), "%s", tr->label);
+            else igTextUnformatted(dev_label(d, lab, sizeof(lab)), NULL);
             if (igIsItemHovered(0)) device_tooltip(l, d);
             igTableNextColumn();
             igTextDisabled("%s%s", d->addr, d->addr_type ? " r" : "");
@@ -664,11 +874,12 @@ void live_draw_devices(live_t *l)
             igTableNextColumn();
             igText("%d", cnt);
             igTableNextColumn();
-            igText("%.1f", br);
+            if (cnt) igText("%.1f", br); else igTextDisabled("-");
             igTableNextColumn();
             if (d->has_pos) igText("%.2f, %.2f +/-%.1f", d->pos[0], d->pos[1], d->err); else igTextDisabled("-");
             igTableNextColumn();
             igText("%.0fs", l->now - d->last_seen);
+            igPopID();
         }
         igEndTable();
     }
@@ -676,35 +887,63 @@ void live_draw_devices(live_t *l)
 }
 
 /* ------------------------------------------------------------------ */
-/* Links                                                               */
+/* Links / model                                                       */
+
+static void draw_model(live_t *l)
+{
+    const trk_model_t *m = &l->trk.model;
+    igText("Path-loss exponent n = %.2f +/- %.2f", m->n, m->n_sd);
+    igTextDisabled("%s from %d observations (node-to-node links + %d calibration captures), residual RMS %.1f dB",
+                   m->fit, m->samples, l->n_cal, m->rmse);
+    if (!l->fp.loaded) igTextColored(COL_WARN, "No floorplan loaded: walls and objects are not modelled.");
+
+    if (igBeginTable("losses", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, V2(0, 0), 0)) {
+        igTableSetupColumn("Loss per crossing", 0, 2, 0);
+        igTableSetupColumn("dB", 0, 1, 0);
+        igTableSetupColumn("+/-", 0, 1, 0);
+        igTableSetupColumn("Observations through it", 0, 2, 0);
+        igTableHeadersRow();
+        for (int i = 0; i < l->trk.n_mats; i++) {
+            const trk_mat_t *t = &l->trk.mats[i];
+            igTableNextRow(0, 0);
+            igTableNextColumn();
+            igText("%s %s", t->object ? "object:" : "wall:", t->name);
+            igTableNextColumn();
+            igText("%.1f", t->value);
+            igTableNextColumn();
+            igTextColored(t->sd < t->prior_sd * 0.7 ? COL_OK : V4(0.6, 0.6, 0.6, 1), "%.1f", t->sd);
+            if (igIsItemHovered(0)) igSetTooltip("prior %.1f +/- %.1f dB; green = the data has narrowed it down", t->prior, t->prior_sd);
+            igTableNextColumn();
+            igText("%d", t->uses);
+        }
+        igEndTable();
+    }
+}
 
 void live_draw_links(live_t *l)
 {
-    const trk_model_t *m = &l->trk.model;
-    igSeparatorText("Path-loss model");
-    igText("rssi(d) = P0 %+.1f - 10 x %.2f x log10(d)", m->b, m->n);
-    igTextDisabled("fit: %s, %d node-to-node samples, RMS error %.1f dB", m->fit, m->samples, m->rmse);
-    if (strcmp(m->fit, "offset") == 0) {
-        igTextDisabled("All links are at similar distances: only the offset can be fitted (n stays at default).");
-    }
-    if (igButton("Reset statistics", V2(0, 0))) trk_reset_stats(&l->trk);
+    igSeparatorText("Propagation model");
+    draw_model(l);
+    if (igButton("Reset link statistics", V2(0, 0))) trk_reset_stats(&l->trk);
     if (igIsItemHovered(0)) igSetTooltip("Start a fresh measurement (mean/std/windows)");
 
     igSeparatorText("Nodes");
-    if (igBeginTable("nodes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, V2(0, 0), 0)) {
+    if (igBeginTable("nodes", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, V2(0, 0), 0)) {
         igTableSetupColumn("Node", 0, 2, 0);
-        igTableSetupColumn("Id", 0, 2, 0);
         igTableSetupColumn("Position (m)", 0, 2.5f, 0);
         igTableSetupColumn("RSSI@1m", 0, 1, 0);
+        igTableSetupColumn("RX gain", 0, 1, 0);
+        igTableSetupColumn("TX gain", 0, 1, 0);
         igTableSetupColumn("State", 0, 1, 0);
         igTableHeadersRow();
         for (int i = 0; i < l->trk.n_nodes; i++) {
             const trk_node_t *n = &l->trk.nodes[i];
             igTableNextRow(0, 0);
-            igTableNextColumn(); igText("%s", n->name);
-            igTableNextColumn(); igTextDisabled("%s", n->id);
+            igTableNextColumn(); igText("%s", n->name[0] ? n->name : n->id);
             igTableNextColumn(); igText("%.2f, %.2f, %.2f", n->pos[0], n->pos[1], n->pos[2]);
             igTableNextColumn(); igText("%d", n->tx1m);
+            igTableNextColumn(); igText("%+.1f", l->trk.model.grx[i]);
+            igTableNextColumn(); igText("%+.1f", l->trk.model.gtx[i]);
             igTableNextColumn(); igTextColored(n->online ? COL_OK : COL_BAD, "%s", n->online ? "online" : "offline");
         }
         igEndTable();
@@ -721,7 +960,7 @@ void live_draw_links(live_t *l)
         igTableSetupColumn("Mean", 0, 1, 0);
         igTableSetupColumn("Std", 0, 1, 0);
         igTableSetupColumn("Windows", 0, 1, 0);
-        igTableSetupColumn("Model", 0, 1.3f, 0);
+        igTableSetupColumn("Model (residual)", 0, 1.5f, 0);
         igTableHeadersRow();
         for (int i = 0; i < l->trk.n_devs; i++) {
             const trk_device_t *d = &l->trk.devs[i];
@@ -731,9 +970,9 @@ void live_draw_links(live_t *l)
                 if (!ln->used || rx == d->node) continue;
                 const trk_node_t *R = &l->trk.nodes[rx], *T = &l->trk.nodes[d->node];
                 double dist = trk_node_distance(&l->trk, rx, d->node);
-                double pred = trk_predict(&l->trk, T->tx1m, dist);
+                double pred = trk_link_predict(&l->trk, rx, d->node);
                 double sd = ln->windows > 1 ? sqrt(ln->m2 / (ln->windows - 1)) : 0;
-                bool fresh = l->now - ln->last_seen <= l->trk.params.link_timeout;
+                bool fresh = l->now - ln->last_seen <= l->trk.params.link_fresh;
                 igTableNextRow(0, 0);
                 igTableNextColumn(); igText("%s", R->name[0] ? R->name : R->id);
                 igTableNextColumn(); igText("%s", T->name[0] ? T->name : T->id);
@@ -747,6 +986,272 @@ void live_draw_links(live_t *l)
         }
         igEndTable();
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Calibration                                                         */
+
+static void cal_save(live_t *l)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < l->n_cal; i++) {
+        const trk_cal_t *c = &l->cal[i];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "beacon", c->beacon);
+        cJSON_AddStringToObject(e, "point", c->point);
+        cJSON *p = cJSON_AddArrayToObject(e, "pos");
+        for (int k = 0; k < 3; k++) cJSON_AddItemToArray(p, cJSON_CreateNumber(c->pos[k]));
+        cJSON *obs = cJSON_AddArrayToObject(e, "obs");
+        for (int k = 0; k < c->n; k++) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "node", c->obs[k].node);
+            cJSON_AddNumberToObject(o, "mean", round(c->obs[k].mean * 100) / 100);
+            cJSON_AddNumberToObject(o, "sd", round(c->obs[k].sd * 100) / 100);
+            cJSON_AddNumberToObject(o, "windows", c->obs[k].windows);
+            cJSON_AddItemToArray(obs, o);
+        }
+        cJSON_AddItemToArray(a, e);
+    }
+    char *txt = cJSON_Print(a);
+    cJSON_Delete(a);
+    char path[512];
+    config_path("calibration.json", path, sizeof(path));
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fputs(txt, f);
+        fclose(f);
+    }
+    cJSON_free(txt);
+    trk_set_calibration(&l->trk, l->cal, l->n_cal);
+}
+
+void live_load_calibration(live_t *l)
+{
+    char path[512];
+    config_path("calibration.json", path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1);
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = '\0';
+    cJSON *a = cJSON_Parse(buf);
+    free(buf);
+    const cJSON *e;
+    cJSON_ArrayForEach(e, a)
+    {
+        if (l->n_cal >= TRK_MAX_CAL) break;
+        trk_cal_t *c = &l->cal[l->n_cal];
+        memset(c, 0, sizeof(*c));
+        const cJSON *v;
+        if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(e, "beacon"))) snprintf(c->beacon, sizeof(c->beacon), "%s", v->valuestring);
+        if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(e, "point"))) snprintf(c->point, sizeof(c->point), "%s", v->valuestring);
+        v = cJSON_GetObjectItemCaseSensitive(e, "pos");
+        for (int k = 0; k < 3 && cJSON_GetArraySize(v) == 3; k++) c->pos[k] = cJSON_GetArrayItem(v, k)->valuedouble;
+        const cJSON *o;
+        cJSON_ArrayForEach(o, cJSON_GetObjectItemCaseSensitive(e, "obs"))
+        {
+            if (c->n >= TRK_MAX_NODES) break;
+            const cJSON *nd = cJSON_GetObjectItemCaseSensitive(o, "node");
+            if (!cJSON_IsString(nd)) continue;
+            snprintf(c->obs[c->n].node, sizeof(c->obs[c->n].node), "%s", nd->valuestring);
+            c->obs[c->n].mean = cJSON_GetObjectItemCaseSensitive(o, "mean")->valuedouble;
+            c->obs[c->n].sd = cJSON_GetObjectItemCaseSensitive(o, "sd")->valuedouble;
+            c->obs[c->n].windows = cJSON_GetObjectItemCaseSensitive(o, "windows")->valueint;
+            c->n++;
+        }
+        l->n_cal++;
+    }
+    cJSON_Delete(a);
+    trk_set_calibration(&l->trk, l->cal, l->n_cal);
+}
+
+/* Beacon choices: tracked devices, then nodes (a node in beacon role is ideal). */
+static int beacon_choices(live_t *l, char addrs[][13], char labels[][48], int max)
+{
+    int n = 0;
+    for (int i = 0; i < l->set->n_tracked && n < max; i++) {
+        snprintf(addrs[n], 13, "%s", l->set->tracked[i].addr);
+        snprintf(labels[n], 48, "%s", l->set->tracked[i].label[0] ? l->set->tracked[i].label : l->set->tracked[i].addr);
+        n++;
+    }
+    for (int i = 0; i < l->trk.n_nodes && n < max; i++) {
+        snprintf(addrs[n], 13, "%s", l->trk.nodes[i].id);
+        snprintf(labels[n], 48, "node %s", l->trk.nodes[i].name[0] ? l->trk.nodes[i].name : l->trk.nodes[i].id);
+        n++;
+    }
+    return n;
+}
+
+static void cal_finish(live_t *l)
+{
+    l->cal_until = 0;
+    const trk_device_t *d = trk_find_device(&l->trk, l->cal_addr);
+    if (!d || l->n_cal >= TRK_MAX_CAL) {
+        snprintf(l->cal_msg, sizeof(l->cal_msg), "capture failed: the beacon was never heard");
+        return;
+    }
+    trk_cal_t *c = &l->cal[l->n_cal];
+    memset(c, 0, sizeof(*c));
+    snprintf(c->beacon, sizeof(c->beacon), "%s", l->cal_addr);
+    if (l->cal_point >= 0 && l->cal_point < l->fp.n_points) {
+        snprintf(c->point, sizeof(c->point), "%s", l->fp.points[l->cal_point].id);
+    } else {
+        snprintf(c->point, sizeof(c->point), "custom");
+    }
+    for (int k = 0; k < 3; k++) c->pos[k] = l->cal_pos[k];
+    int heard = 0;
+    for (int i = 0; i < l->trk.n_nodes; i++) {
+        if (i == d->node || !l->trk.nodes[i].online) continue;
+        const trk_link_t *ln = &d->links[i];
+        snprintf(c->obs[c->n].node, sizeof(c->obs[c->n].node), "%s", l->trk.nodes[i].id);
+        c->obs[c->n].windows = (int)ln->windows;
+        c->obs[c->n].mean = ln->mean;
+        c->obs[c->n].sd = ln->windows > 1 ? sqrt(ln->m2 / (ln->windows - 1)) : 0;
+        heard += ln->windows > 0;
+        c->n++;
+    }
+    l->n_cal++;
+    cal_save(l);
+    snprintf(l->cal_msg, sizeof(l->cal_msg), "captured %s: heard by %d of %d nodes", c->point, heard, c->n);
+}
+
+void live_draw_calibrate(live_t *l)
+{
+    if (l->cal_until > 0 && l->now >= l->cal_until) cal_finish(l);
+
+    igTextWrapped("Put a beacon at a known spot, capture ~20 s, move to the next spot. Every capture adds "
+                  "observations to the propagation model (wall and object losses, node gains) and gives a "
+                  "real localisation error. Best beacon: a spare node set to 'Beacon only'; any tracked "
+                  "device works (its transmit power is fitted).");
+    igSpacing();
+
+    char addrs[64][13], labels[64][48];
+    int nb = beacon_choices(l, addrs, labels, 64);
+    if (!nb) {
+        igTextColored(COL_WARN, "Track a device (Devices tab) or connect to the broker to see nodes.");
+        return;
+    }
+    if (l->cal_beacon >= nb) l->cal_beacon = 0;
+    const char *items[64];
+    for (int i = 0; i < nb; i++) items[i] = labels[i];
+    bool busy = l->cal_until > 0;
+    igBeginDisabled(busy);
+    igSetNextItemWidth(260);
+    igCombo_Str_arr("Beacon", &l->cal_beacon, items, nb, -1);
+
+    /* calibration points from the floorplan, or custom */
+    const char *pitems[TRK_MAX_CAL + 1];
+    int np = l->fp.n_points < TRK_MAX_CAL ? l->fp.n_points : TRK_MAX_CAL;
+    for (int i = 0; i < np; i++) pitems[i] = l->fp.points[i].id;
+    pitems[np] = "custom position";
+    int psel = l->cal_point < 0 || l->cal_point >= np ? np : l->cal_point;
+    igSetNextItemWidth(260);
+    if (igCombo_Str_arr("Point", &psel, pitems, np + 1, -1)) {
+        l->cal_point = psel == np ? -1 : psel;
+        if (l->cal_point >= 0) {
+            for (int k = 0; k < 3; k++) l->cal_pos[k] = (float)l->fp.points[l->cal_point].pos[k];
+        }
+    }
+    if (np == 0) igTextDisabled("Add calibration markers in bletrack-scene (+Calibration) to pick points here.");
+    igInputFloat3("Position (m)", l->cal_pos, "%.2f", 0);
+    if (l->cal_secs <= 0) l->cal_secs = 20;
+    igSetNextItemWidth(160);
+    igSliderInt("Duration", &l->cal_secs, 10, 60, "%d s", 0);
+    igEndDisabled();
+
+    const trk_device_t *d = trk_find_device(&l->trk, busy ? l->cal_addr : addrs[l->cal_beacon]);
+    if (!busy) {
+        igBeginDisabled(!d);
+        if (igButton("Capture", V2(140, 0))) {
+            snprintf(l->cal_addr, sizeof(l->cal_addr), "%s", addrs[l->cal_beacon]);
+            trk_reset_device_stats(&l->trk, l->cal_addr);
+            l->cal_until = l->now + l->cal_secs;
+            l->cal_msg[0] = '\0';
+        }
+        igEndDisabled();
+        if (!d) { igSameLine(0, -1); igTextColored(COL_WARN, "beacon not heard right now"); }
+    } else {
+        float frac = 1.0f - (float)((l->cal_until - l->now) / l->cal_secs);
+        char ov[32];
+        snprintf(ov, sizeof(ov), "%.0f s left", l->cal_until - l->now);
+        igProgressBar(frac, V2(300, 0), ov);
+        igSameLine(0, -1);
+        if (igButton("Cancel", V2(0, 0))) l->cal_until = 0;
+    }
+    if (d) {
+        for (int i = 0; i < l->trk.n_nodes; i++) {
+            if (i == d->node) continue;
+            const trk_link_t *ln = &d->links[i];
+            bool fresh = ln->used && l->now - ln->last_seen <= l->trk.params.link_fresh;
+            const char *nm = l->trk.nodes[i].name[0] ? l->trk.nodes[i].name : l->trk.nodes[i].id;
+            if (fresh) igText("  %-18s %6.1f dBm  (%u windows)", nm, ln->ema, ln->windows);
+            else igTextDisabled("  %-18s not heard", nm);
+        }
+    }
+    if (l->cal_msg[0]) igTextColored(COL_OK, "%s", l->cal_msg);
+
+    igSeparatorText("Captures");
+    double sum = 0;
+    int ne = 0;
+    if (igBeginTable("caps", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY,
+                     V2(0, 220), 0)) {
+        igTableSetupScrollFreeze(0, 1);
+        igTableSetupColumn("Point", 0, 1.5f, 0);
+        igTableSetupColumn("Beacon", 0, 1.5f, 0);
+        igTableSetupColumn("Heard by", 0, 1, 0);
+        igTableSetupColumn("Located error", 0, 1.5f, 0);
+        igTableSetupColumn("", 0, 0.6f, 0);
+        igTableHeadersRow();
+        for (int i = 0; i < l->n_cal; i++) {
+            trk_cal_t *c = &l->cal[i];
+            igPushID_Int(i);
+            igTableNextRow(0, 0);
+            igTableNextColumn(); igText("%s (%.1f, %.1f)", c->point, c->pos[0], c->pos[1]);
+            igTableNextColumn();
+            const tracked_t *tr = settings_tracked(l->set, c->beacon);
+            int bn = trk_find_node(&l->trk, c->beacon);
+            igText("%s", tr && tr->label[0] ? tr->label : bn >= 0 ? l->trk.nodes[bn].name : c->beacon);
+            int heard = 0;
+            for (int k = 0; k < c->n; k++) heard += c->obs[k].windows > 0;
+            igTableNextColumn(); igText("%d / %d", heard, c->n);
+            igTableNextColumn();
+            const trk_device_t *bd = trk_find_device(&l->trk, c->beacon);
+            double p0 = 0, p0_sd = -1;
+            if (bn >= 0) { p0 = l->trk.nodes[bn].tx1m + l->trk.model.gtx[bn]; p0_sd = 2; }
+            else if (bd && bd->p0_known) { p0 = bd->p0; p0_sd = 4; }
+            double est[2], err;
+            if (trk_locate(&l->trk, c, p0, p0_sd, est, &err)) {
+                double e = hypot(est[0] - c->pos[0], est[1] - c->pos[1]);
+                sum += e;
+                ne++;
+                igText("%.2f m", e);
+                if (igIsItemHovered(0)) igSetTooltip("located at %.2f, %.2f (+/-%.1f m)", est[0], est[1], err);
+            } else {
+                igTextDisabled("-");
+            }
+            igTableNextColumn();
+            if (igSmallButton("x")) {
+                memmove(&l->cal[i], &l->cal[i + 1], sizeof(trk_cal_t) * (size_t)(l->n_cal - i - 1));
+                l->n_cal--;
+                cal_save(l);
+                igPopID();
+                break;
+            }
+            igPopID();
+        }
+        igEndTable();
+    }
+    if (ne) {
+        igText("Mean localisation error over %d captures: %.2f m", ne, sum / ne);
+        igTextDisabled("(in-sample: the same captures also train the model)");
+    }
+
+    igSeparatorText("Model");
+    draw_model(l);
 }
 
 /* ------------------------------------------------------------------ */

@@ -839,6 +839,10 @@ void ui_frame(ui_t *ui, double now)
                 live_draw_links(ui->live);
                 igEndTabItem();
             }
+            if (igBeginTabItem("Calibrate", NULL, 0)) {
+                live_draw_calibrate(ui->live);
+                igEndTabItem();
+            }
             igEndTabBar();
         }
     }

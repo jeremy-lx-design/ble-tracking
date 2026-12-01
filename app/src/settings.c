@@ -71,6 +71,21 @@ void settings_load(settings_t *s)
     get(o, "floorplan", s->floorplan, sizeof(s->floorplan));
     get(o, "firmware", s->firmware, sizeof(s->firmware));
     s->autoconnect = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "autoconnect"));
+    const cJSON *e;
+    cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(o, "tracked"))
+    {
+        if (s->n_tracked >= MAX_TRACKED) break;
+        tracked_t *t = &s->tracked[s->n_tracked];
+        memset(t, 0, sizeof(*t));
+        get(e, "addr", t->addr, sizeof(t->addr));
+        get(e, "label", t->label, sizeof(t->label));
+        const cJSON *p = cJSON_GetObjectItemCaseSensitive(e, "pos");
+        if (cJSON_GetArraySize(p) == 3) {
+            t->has_pos = true;
+            for (int k = 0; k < 3; k++) t->pos[k] = cJSON_GetArrayItem(p, k)->valuedouble;
+        }
+        if (strlen(t->addr) == 12) s->n_tracked++;
+    }
     if (!s->prefix[0]) {
         snprintf(s->prefix, sizeof(s->prefix), "bletrack");
     }
@@ -87,6 +102,18 @@ void settings_save(const settings_t *s)
     cJSON_AddStringToObject(o, "floorplan", s->floorplan);
     cJSON_AddStringToObject(o, "firmware", s->firmware);
     cJSON_AddBoolToObject(o, "autoconnect", s->autoconnect);
+    cJSON *tr = cJSON_AddArrayToObject(o, "tracked");
+    for (int i = 0; i < s->n_tracked; i++) {
+        const tracked_t *t = &s->tracked[i];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "addr", t->addr);
+        cJSON_AddStringToObject(e, "label", t->label);
+        if (t->has_pos) {
+            cJSON *p = cJSON_AddArrayToObject(e, "pos");
+            for (int k = 0; k < 3; k++) cJSON_AddItemToArray(p, cJSON_CreateNumber(t->pos[k]));
+        }
+        cJSON_AddItemToArray(tr, e);
+    }
     char *txt = cJSON_Print(o);
     cJSON_Delete(o);
     char path[512];
@@ -97,4 +124,33 @@ void settings_save(const settings_t *s)
         fclose(f);
     }
     cJSON_free(txt);
+}
+
+tracked_t *settings_tracked(settings_t *s, const char *addr)
+{
+    for (int i = 0; i < s->n_tracked; i++) {
+        if (strcmp(s->tracked[i].addr, addr) == 0) return &s->tracked[i];
+    }
+    return NULL;
+}
+
+tracked_t *settings_track(settings_t *s, const char *addr)
+{
+    tracked_t *t = settings_tracked(s, addr);
+    if (t || s->n_tracked >= MAX_TRACKED) return t;
+    t = &s->tracked[s->n_tracked++];
+    memset(t, 0, sizeof(*t));
+    snprintf(t->addr, sizeof(t->addr), "%s", addr);
+    return t;
+}
+
+void settings_untrack(settings_t *s, const char *addr)
+{
+    for (int i = 0; i < s->n_tracked; i++) {
+        if (strcmp(s->tracked[i].addr, addr) == 0) {
+            memmove(&s->tracked[i], &s->tracked[i + 1], sizeof(tracked_t) * (size_t)(s->n_tracked - i - 1));
+            s->n_tracked--;
+            return;
+        }
+    }
 }

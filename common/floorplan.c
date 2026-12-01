@@ -17,6 +17,7 @@ void fp_free(floorplan_t *fp)
     free(fp->rooms);
     free(fp->points);
     free(fp->nodes);
+    free(fp->objects);
     memset(fp, 0, sizeof(*fp));
 }
 
@@ -187,6 +188,27 @@ bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap)
         grow(fp, pt->pos);
         fp->n_points++;
     }
+    const cJSON *objs = cJSON_GetObjectItemCaseSensitive(o, "objects");
+    fp->objects = calloc((size_t)cJSON_GetArraySize(objs) + 1, sizeof(fp_object_t));
+    cJSON_ArrayForEach(e, objs)
+    {
+        fp_object_t *ob = &fp->objects[fp->n_objects];
+        const cJSON *c = cJSON_GetObjectItemCaseSensitive(e, "center");
+        const cJSON *sz = cJSON_GetObjectItemCaseSensitive(e, "size");
+        if (cJSON_GetArraySize(c) < 3 || cJSON_GetArraySize(sz) < 3) continue;
+        for (int k = 0; k < 3; k++) {
+            ob->center[k] = cJSON_GetArrayItem(c, k)->valuedouble;
+            ob->size[k] = cJSON_GetArrayItem(sz, k)->valuedouble;
+        }
+        const cJSON *ty = cJSON_GetObjectItemCaseSensitive(e, "type");
+        const cJSON *sh = cJSON_GetObjectItemCaseSensitive(e, "shape");
+        const cJSON *yaw = cJSON_GetObjectItemCaseSensitive(e, "yaw");
+        snprintf(ob->type, sizeof(ob->type), "%s", cJSON_IsString(ty) ? ty->valuestring : "object");
+        ob->cylinder = cJSON_IsString(sh) && strcmp(sh->valuestring, "cylinder") == 0;
+        ob->yaw = cJSON_IsNumber(yaw) ? yaw->valuedouble : 0;
+        fp->n_objects++;
+    }
+
     const cJSON *nodes = cJSON_GetObjectItemCaseSensitive(o, "nodes");
     fp->nodes = calloc((size_t)(cJSON_GetArraySize(nodes) + cJSON_GetArraySize(marks)) + 1, sizeof(fp_point_t));
     cJSON_ArrayForEach(e, marks)

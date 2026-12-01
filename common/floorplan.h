@@ -29,6 +29,15 @@ typedef struct {
     double pos[3];
 } fp_point_t;
 
+/* Furniture / obstacles (scene files): oriented box or cylinder. */
+typedef struct {
+    char   type[16];     /* bed, sofa, cabinet, appliance, ... */
+    bool   cylinder;
+    double center[3];    /* z = middle */
+    double size[3];      /* w (along yaw), d, h; cylinder: diameter, -, h */
+    double yaw;          /* degrees */
+} fp_object_t;
+
 typedef struct {
     fp_wall_t  *walls;
     int         n_walls;
@@ -38,6 +47,8 @@ typedef struct {
     int         n_points;
     fp_point_t *nodes;       /* planned node positions (markers from the scene editor) */
     int         n_nodes;
+    fp_object_t *objects;
+    int         n_objects;
     double      min[2], max[2];  /* bounding box */
     bool        loaded;
 } floorplan_t;

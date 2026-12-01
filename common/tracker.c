@@ -1,9 +1,51 @@
 #include "tracker.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define DEG2RAD (3.14159265358979 / 180.0)
+#define MAX_CELLS 25000
+
+/* ------------------------------------------------------------------ */
+/* Materials                                                           */
+
+/* Loss per crossing (dB): prior mean and spread. Fitted from data. */
+static const struct { const char *name; bool object; double prior, sd; } PRIORS[] = {
+    { "drywall", false, 3, 2 },  { "concrete", false, 10, 4 }, { "brick", false, 8, 4 },
+    { "wood", false, 4, 2 },     { "glass", false, 2, 2 },     { "metal", false, 15, 5 },
+    { "bed", true, 2, 2 },       { "sofa", true, 2, 2 },       { "table", true, 1, 1 },
+    { "desk", true, 1.5, 1.5 },  { "chair", true, 0.5, 1 },    { "cabinet", true, 3, 2 },
+    { "shelf", true, 3, 2 },     { "counter", true, 3, 2 },    { "appliance", true, 8, 4 },
+    { "tv", true, 4, 3 },        { "plant", true, 1, 1 },      { "round", true, 1, 1 },
+    { "object", true, 2, 2 },
+};
+
+static int mat_index(tracker_t *t, const char *name, bool object)
+{
+    if (!name || !name[0]) name = object ? "object" : "drywall";
+    for (int i = 0; i < t->n_mats; i++) {
+        if (t->mats[i].object == object && strcmp(t->mats[i].name, name) == 0) return i;
+    }
+    if (t->n_mats >= TRK_MAX_MAT) return 0;
+    trk_mat_t *m = &t->mats[t->n_mats];
+    memset(m, 0, sizeof(*m));
+    snprintf(m->name, sizeof(m->name), "%s", name);
+    m->object = object;
+    m->prior = object ? 2 : 3;
+    m->prior_sd = 2;
+    for (size_t k = 0; k < sizeof(PRIORS) / sizeof(PRIORS[0]); k++) {
+        if (PRIORS[k].object == object && strcmp(PRIORS[k].name, name) == 0) {
+            m->prior = PRIORS[k].prior;
+            m->prior_sd = PRIORS[k].sd;
+        }
+    }
+    m->value = m->prior;
+    m->sd = m->prior_sd;
+    return t->n_mats++;
+}
 
 /* ------------------------------------------------------------------ */
 /* Setup                                                               */
@@ -14,28 +56,103 @@ void trk_init(tracker_t *t)
     t->params.default_p0 = -59;
     t->params.default_n = 2.0;
     t->params.device_z = 1.0;
-    t->params.ema_alpha = 0.3;
-    t->params.pos_alpha = 0.35;
-    t->params.link_timeout = 10;
+    t->params.ema_alpha = 0.35;
+    t->params.sigma_db = 5;
+    t->params.sensitivity = -95;
+    t->params.speed = 0.6;
+    t->params.link_fresh = 3.5;
+    t->params.link_missing = 10;
     t->params.device_timeout = 60;
     t->params.min_windows = 5;
     t->model.n = t->params.default_n;
-    t->model.fit = "default";
+    t->model.n_sd = 0.6;
+    t->model.fit = "prior";
+    t->need_grid = true;
+    t->need_fit = true;
+}
+
+static void free_tables(tracker_t *t)
+{
+    for (int i = 0; i < TRK_MAX_NODES; i++) {
+        free(t->dist[i]);
+        free(t->cross[i]);
+        free(t->pred[i]);
+        t->dist[i] = NULL;
+        t->cross[i] = NULL;
+        t->pred[i] = NULL;
+        t->tables_ok[i] = false;
+    }
+}
+
+static void free_posteriors(tracker_t *t)
+{
+    for (int i = 0; i < t->n_devs; i++) {
+        free(t->devs[i].post);
+        t->devs[i].post = NULL;
+        t->devs[i].has_pos = false;
+    }
 }
 
 void trk_free(tracker_t *t)
 {
+    free_posteriors(t);
     free(t->devs);
     t->devs = NULL;
     t->n_devs = t->cap_devs = 0;
+    free_tables(t);
+    free(t->grid.inside);
+    t->grid.inside = NULL;
+    free(t->walls);
+    free(t->objs);
+    t->walls = NULL;
+    t->objs = NULL;
+    t->n_walls = t->n_objs = 0;
+}
+
+void trk_set_geometry(tracker_t *t, const floorplan_t *fp)
+{
+    free(t->walls);
+    free(t->objs);
+    t->walls = NULL;
+    t->objs = NULL;
+    t->n_walls = t->n_objs = 0;
+    if (fp && fp->loaded) {
+        t->walls = calloc((size_t)fp->n_walls + 1, sizeof(*t->walls));
+        for (int i = 0; i < fp->n_walls; i++) {
+            memcpy(t->walls[i].a, fp->walls[i].a, sizeof(t->walls[i].a));
+            memcpy(t->walls[i].b, fp->walls[i].b, sizeof(t->walls[i].b));
+            t->walls[i].mat = mat_index(t, fp->walls[i].material, false);
+        }
+        t->n_walls = fp->n_walls;
+        t->objs = calloc((size_t)fp->n_objects + 1, sizeof(*t->objs));
+        for (int i = 0; i < fp->n_objects; i++) {
+            const fp_object_t *o = &fp->objects[i];
+            t->objs[i].c[0] = o->center[0];
+            t->objs[i].c[1] = o->center[1];
+            t->objs[i].hx = o->size[0] / 2;
+            t->objs[i].hy = (o->cylinder ? o->size[0] : o->size[1]) / 2;
+            t->objs[i].yaw = o->cylinder ? 0 : o->yaw * DEG2RAD;
+            t->objs[i].z1 = o->center[2] + o->size[2] / 2;
+            t->objs[i].mat = mat_index(t, o->type, true);
+        }
+        t->n_objs = fp->n_objects;
+    }
+    t->need_grid = true;
+    t->need_fit = true;
+}
+
+void trk_set_calibration(tracker_t *t, const trk_cal_t *cal, int n)
+{
+    if (n > TRK_MAX_CAL) n = TRK_MAX_CAL;
+    if (n > 0) memcpy(t->cal, cal, sizeof(*cal) * (size_t)n);
+    t->n_cal = n < 0 ? 0 : n;
+    t->need_fit = true;
 }
 
 int trk_find_node(const tracker_t *t, const char *id)
 {
     for (int i = 0; i < t->n_nodes; i++) {
-        if (strcmp(t->nodes[i].id, id) == 0) {
-            return i;
-        }
+        if (strcmp(t->nodes[i].id, id) == 0) return i;
     }
     return -1;
 }
@@ -43,28 +160,25 @@ int trk_find_node(const tracker_t *t, const char *id)
 static int get_node(tracker_t *t, const char *id)
 {
     int i = trk_find_node(t, id);
-    if (i >= 0 || t->n_nodes >= TRK_MAX_NODES || strlen(id) != 12) {
-        return i;
-    }
+    if (i >= 0 || t->n_nodes >= TRK_MAX_NODES || strlen(id) != 12) return i;
     trk_node_t *n = &t->nodes[t->n_nodes];
     memset(n, 0, sizeof(*n));
     snprintf(n->id, sizeof(n->id), "%s", id);
     n->tx1m = (int)t->params.default_p0;
-    /* a device with this address is this node's beacon */
     for (int d = 0; d < t->n_devs; d++) {
         if (strcmp(t->devs[d].addr, id) == 0) {
             t->devs[d].node = t->n_nodes;
+            t->devs[d].kind = TRK_KIND_NODE;
         }
     }
+    t->need_grid = true; /* bounds may change when there are no walls */
     return t->n_nodes++;
 }
 
 const trk_device_t *trk_find_device(const tracker_t *t, const char *addr)
 {
     for (int i = 0; i < t->n_devs; i++) {
-        if (strcmp(t->devs[i].addr, addr) == 0) {
-            return &t->devs[i];
-        }
+        if (strcmp(t->devs[i].addr, addr) == 0) return &t->devs[i];
     }
     return NULL;
 }
@@ -72,12 +186,10 @@ const trk_device_t *trk_find_device(const tracker_t *t, const char *addr)
 static trk_device_t *get_device(tracker_t *t, const char *addr)
 {
     trk_device_t *d = (trk_device_t *)trk_find_device(t, addr);
-    if (d) {
-        return d;
-    }
+    if (d) return d;
     if (t->n_devs == t->cap_devs) {
         t->cap_devs = t->cap_devs ? t->cap_devs * 2 : 64;
-        t->devs = realloc(t->devs, sizeof(*t->devs) * t->cap_devs);
+        t->devs = realloc(t->devs, sizeof(*t->devs) * (size_t)t->cap_devs);
     }
     d = &t->devs[t->n_devs++];
     memset(d, 0, sizeof(*d));
@@ -85,9 +197,7 @@ static trk_device_t *get_device(tracker_t *t, const char *addr)
     d->company = -1;
     d->p0 = (int)t->params.default_p0;
     d->node = trk_find_node(t, addr);
-    if (d->node >= 0) {
-        d->kind = TRK_KIND_NODE;
-    }
+    if (d->node >= 0) d->kind = TRK_KIND_NODE;
     return d;
 }
 
@@ -102,7 +212,7 @@ static int hexval(char c)
     return -1;
 }
 
-static void parse_adv(tracker_t *t, trk_device_t *d, const char *hex)
+static void parse_adv(trk_device_t *d, const char *hex)
 {
     uint8_t adv[64];
     size_t n = 0;
@@ -133,13 +243,11 @@ static void parse_adv(tracker_t *t, trk_device_t *d, const char *hex)
                 d->p0_known = true;
             }
         } else if (type == 0x0a && vl >= 1 && !d->p0_known) {
-            /* advertised TX power; typical loss to 1 m is ~41 dB */
-            d->p0 = (int8_t)v[0] - 41;
+            d->p0 = (int8_t)v[0] - 41; /* advertised TX power; ~41 dB to 1 m */
             d->p0_known = true;
         }
         i += 1 + len;
     }
-    (void)t;
 }
 
 const char *trk_company_name(int c)
@@ -171,22 +279,20 @@ void trk_on_status(tracker_t *t, const char *node_id, const char *json, double n
     if (!o) return;
     n->online = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "online"));
     const cJSON *v;
-    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "name"))) {
-        snprintf(n->name, sizeof(n->name), "%s", v->valuestring);
-    }
-    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "fw"))) {
-        snprintf(n->fw, sizeof(n->fw), "%s", v->valuestring);
-    }
-    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "slot"))) {
-        snprintf(n->slot, sizeof(n->slot), "%s", v->valuestring);
-    }
-    if ((v = cJSON_GetObjectItemCaseSensitive(o, "ota"))) {
-        n->ota = cJSON_IsTrue(v);
-    }
+    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "name"))) snprintf(n->name, sizeof(n->name), "%s", v->valuestring);
+    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "fw"))) snprintf(n->fw, sizeof(n->fw), "%s", v->valuestring);
+    if (cJSON_IsString(v = cJSON_GetObjectItemCaseSensitive(o, "slot"))) snprintf(n->slot, sizeof(n->slot), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(o, "ota"))) n->ota = cJSON_IsTrue(v);
     if (cJSON_IsArray(v = cJSON_GetObjectItemCaseSensitive(o, "pos")) && cJSON_GetArraySize(v) == 3) {
+        double p[3];
         for (int k = 0; k < 3; k++) {
             const cJSON *e = cJSON_GetArrayItem(v, k);
-            if (cJSON_IsNumber(e)) n->pos[k] = e->valuedouble;
+            p[k] = cJSON_IsNumber(e) ? e->valuedouble : 0;
+        }
+        if (memcmp(p, n->pos, sizeof(p)) != 0) {
+            memcpy(n->pos, p, sizeof(p));
+            t->need_fit = true;
+            if (!t->n_walls) t->need_grid = true;
         }
     }
     if (cJSON_IsNumber(v = cJSON_GetObjectItemCaseSensitive(o, "tx1m"))) n->tx1m = v->valueint;
@@ -215,11 +321,11 @@ void trk_on_report(tracker_t *t, const char *node_id, const char *json, double n
         const cJSON *at = cJSON_GetObjectItemCaseSensitive(e, "at");
         if (cJSON_IsNumber(at)) d->addr_type = at->valueint;
         const cJSON *adv = cJSON_GetObjectItemCaseSensitive(e, "adv");
-        if (cJSON_IsString(adv)) parse_adv(t, d, adv->valuestring);
+        if (cJSON_IsString(adv)) parse_adv(d, adv->valuestring);
 
         trk_link_t *l = &d->links[ni];
         double rssi = r->valuedouble;
-        if (!l->used || now - l->last_seen > t->params.link_timeout) {
+        if (!l->used || now - l->last_seen > t->params.link_missing) {
             l->ema = rssi; /* restart smoothing after a gap */
         } else {
             l->ema += t->params.ema_alpha * (rssi - l->ema);
@@ -258,36 +364,40 @@ bool trk_on_message(tracker_t *t, const char *prefix, const char *system, const 
     memcpy(id, p, 12);
     id[12] = '\0';
     const char *kind = slash + 1;
+    bool status = strcmp(kind, "status") == 0, report = strcmp(kind, "report") == 0;
+    if (!status && !report) return false;
 
     char *json = malloc(len + 1);
     memcpy(json, payload, len);
     json[len] = '\0';
-    bool ok = true;
-    if (strcmp(kind, "status") == 0) {
+    if (status) {
         if (len) trk_on_status(t, id, json, now);
-    } else if (strcmp(kind, "report") == 0) {
-        trk_on_report(t, id, json, now);
     } else {
-        ok = false;
+        trk_on_report(t, id, json, now);
     }
     free(json);
-    return ok;
+    return true;
+}
+
+static void reset_link_stats(trk_device_t *d)
+{
+    for (int k = 0; k < TRK_MAX_NODES; k++) {
+        d->links[k].windows = 0;
+        d->links[k].adv_count = 0;
+        d->links[k].mean = d->links[k].m2 = 0;
+    }
 }
 
 void trk_reset_stats(tracker_t *t)
 {
-    for (int i = 0; i < t->n_devs; i++) {
-        for (int k = 0; k < TRK_MAX_NODES; k++) {
-            trk_link_t *l = &t->devs[i].links[k];
-            l->windows = 0;
-            l->adv_count = 0;
-            l->mean = l->m2 = 0;
-        }
-    }
+    for (int i = 0; i < t->n_devs; i++) reset_link_stats(&t->devs[i]);
 }
 
-/* ------------------------------------------------------------------ */
-/* Model                                                               */
+void trk_reset_device_stats(tracker_t *t, const char *addr)
+{
+    trk_device_t *d = (trk_device_t *)trk_find_device(t, addr);
+    if (d) reset_link_stats(d);
+}
 
 double trk_node_distance(const tracker_t *t, int a, int b)
 {
@@ -296,192 +406,587 @@ double trk_node_distance(const tracker_t *t, int a, int b)
     return sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-double trk_predict(const tracker_t *t, double p0, double d)
+/* ------------------------------------------------------------------ */
+/* Geometry: what a straight path crosses                              */
+
+static double cross2(double ax, double ay, double bx, double by)
 {
-    if (d < 0.05) d = 0.05;
-    return p0 + t->model.b - 10.0 * t->model.n * log10(d);
+    return ax * by - ay * bx;
+}
+
+static bool seg_intersect(const double p[2], const double q[2], const double a[2], const double b[2])
+{
+    double rx = q[0] - p[0], ry = q[1] - p[1], sx = b[0] - a[0], sy = b[1] - a[1];
+    double den = cross2(rx, ry, sx, sy);
+    if (fabs(den) < 1e-12) return false;
+    double u = cross2(a[0] - p[0], a[1] - p[1], sx, sy) / den;
+    double v = cross2(a[0] - p[0], a[1] - p[1], rx, ry) / den;
+    /* ignore touching at the very ends (node or cell sitting on a wall) */
+    return u > 1e-3 && u < 1 - 1e-3 && v >= 0 && v <= 1;
+}
+
+/* Does the 3D segment p -> q pass through the object (2D clip + height check)? */
+static bool obj_intersect(const struct trk_obj *o, const double p[3], const double q[3])
+{
+    double c = cos(-o->yaw), s = sin(-o->yaw);
+    double px = (p[0] - o->c[0]) * c - (p[1] - o->c[1]) * s, py = (p[0] - o->c[0]) * s + (p[1] - o->c[1]) * c;
+    double qx = (q[0] - o->c[0]) * c - (q[1] - o->c[1]) * s, qy = (q[0] - o->c[0]) * s + (q[1] - o->c[1]) * c;
+    double dx = qx - px, dy = qy - py, t0 = 0, t1 = 1;
+    double pp[4] = { -dx, dx, -dy, dy }, qq[4] = { px + o->hx, o->hx - px, py + o->hy, o->hy - py };
+    for (int i = 0; i < 4; i++) {
+        if (fabs(pp[i]) < 1e-12) {
+            if (qq[i] < 0) return false;
+        } else {
+            double r = qq[i] / pp[i];
+            if (pp[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+            else           { if (r < t0) return false; if (r < t1) t1 = r; }
+        }
+    }
+    double len = sqrt(dx * dx + dy * dy) * (t1 - t0);
+    /* barely clipped, or an endpoint inside the object (device on a shelf,
+     * node on a cabinet): the path doesn't go through it */
+    if (len < 0.05 || t0 <= 1e-3 || t1 >= 1 - 1e-3) return false;
+    double tm = (t0 + t1) / 2, z = p[2] + (q[2] - p[2]) * tm;
+    return z < o->z1;
+}
+
+static void path_crossings(const tracker_t *t, const double p[3], const double q[3], uint8_t out[TRK_MAX_MAT])
+{
+    memset(out, 0, TRK_MAX_MAT);
+    for (int i = 0; i < t->n_walls; i++) {
+        if (seg_intersect(p, q, t->walls[i].a, t->walls[i].b) && out[t->walls[i].mat] < 255) out[t->walls[i].mat]++;
+    }
+    for (int i = 0; i < t->n_objs; i++) {
+        if (obj_intersect(&t->objs[i], p, q) && out[t->objs[i].mat] < 255) out[t->objs[i].mat]++;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Grid                                                                */
+
+static void cell_center(const trk_grid_t *g, int c, double *x, double *y)
+{
+    *x = g->x0 + (c % g->nx + 0.5) * g->cell;
+    *y = g->y0 + (c / g->nx + 0.5) * g->cell;
+}
+
+static bool ray_hits_wall(const tracker_t *t, double x, double y, double dx, double dy)
+{
+    double p[2] = { x, y }, q[2] = { x + dx * 40, y + dy * 40 };
+    for (int i = 0; i < t->n_walls; i++) {
+        double rx = q[0] - p[0], ry = q[1] - p[1];
+        double sx = t->walls[i].b[0] - t->walls[i].a[0], sy = t->walls[i].b[1] - t->walls[i].a[1];
+        double den = cross2(rx, ry, sx, sy);
+        if (fabs(den) < 1e-12) continue;
+        double u = cross2(t->walls[i].a[0] - p[0], t->walls[i].a[1] - p[1], sx, sy) / den;
+        double v = cross2(t->walls[i].a[0] - p[0], t->walls[i].a[1] - p[1], rx, ry) / den;
+        if (u > 0 && u <= 1 && v >= 0 && v <= 1) return true;
+    }
+    return false;
+}
+
+static void build_grid(tracker_t *t)
+{
+    free_tables(t);
+    free_posteriors(t);
+    free(t->grid.inside);
+    memset(&t->grid, 0, sizeof(t->grid));
+
+    double mn[2] = { 1e9, 1e9 }, mx[2] = { -1e9, -1e9 };
+    double margin = 0.5;
+    for (int i = 0; i < t->n_walls; i++) {
+        for (int k = 0; k < 2; k++) {
+            mn[k] = fmin(mn[k], fmin(t->walls[i].a[k], t->walls[i].b[k]));
+            mx[k] = fmax(mx[k], fmax(t->walls[i].a[k], t->walls[i].b[k]));
+        }
+    }
+    if (!t->n_walls) {
+        margin = 3;
+        for (int i = 0; i < t->n_nodes; i++) {
+            for (int k = 0; k < 2; k++) {
+                mn[k] = fmin(mn[k], t->nodes[i].pos[k]);
+                mx[k] = fmax(mx[k], t->nodes[i].pos[k]);
+            }
+        }
+        if (mn[0] > mx[0]) { mn[0] = mn[1] = -2; mx[0] = mx[1] = 2; }
+    }
+    trk_grid_t *g = &t->grid;
+    g->x0 = mn[0] - margin;
+    g->y0 = mn[1] - margin;
+    g->cell = 0.2;
+    for (;;) {
+        g->nx = (int)ceil((mx[0] + margin - g->x0) / g->cell);
+        g->ny = (int)ceil((mx[1] + margin - g->y0) / g->cell);
+        if (g->nx * g->ny <= MAX_CELLS) break;
+        g->cell *= 1.25;
+    }
+    int nc = g->nx * g->ny;
+    g->inside = calloc((size_t)nc, 1);
+    static const double dirs[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+                                       { 0.7071, 0.7071 }, { -0.7071, 0.7071 }, { 0.7071, -0.7071 }, { -0.7071, -0.7071 } };
+    for (int c = 0; c < nc; c++) {
+        if (!t->n_walls) {
+            g->inside[c] = 1;
+            continue;
+        }
+        double x, y;
+        cell_center(g, c, &x, &y);
+        int hits = 0;
+        for (int k = 0; k < 8; k++) hits += ray_hits_wall(t, x, y, dirs[k][0], dirs[k][1]);
+        g->inside[c] = hits >= 7; /* enclosed (doorways leak one direction at most) */
+    }
+    t->need_grid = false;
+}
+
+static void build_node_table(tracker_t *t, int i)
+{
+    const trk_grid_t *g = &t->grid;
+    int nc = g->nx * g->ny;
+    free(t->dist[i]);
+    free(t->cross[i]);
+    t->dist[i] = malloc(sizeof(float) * (size_t)nc);
+    t->cross[i] = calloc((size_t)nc * TRK_MAX_MAT, 1);
+    if (!t->pred[i]) t->pred[i] = malloc(sizeof(float) * (size_t)nc);
+    const double *np = t->nodes[i].pos;
+    for (int c = 0; c < nc; c++) {
+        if (!g->inside[c]) continue;
+        double q[3];
+        cell_center(g, c, &q[0], &q[1]);
+        q[2] = t->params.device_z;
+        double dx = q[0] - np[0], dy = q[1] - np[1], dz = q[2] - np[2];
+        t->dist[i][c] = (float)sqrt(dx * dx + dy * dy + dz * dz);
+        path_crossings(t, np, q, &t->cross[i][(size_t)c * TRK_MAX_MAT]);
+    }
+    memcpy(t->table_pos[i], np, sizeof(t->table_pos[i]));
+    t->tables_ok[i] = true;
+}
+
+static void build_pred(tracker_t *t, int i)
+{
+    const trk_grid_t *g = &t->grid;
+    int nc = g->nx * g->ny;
+    const trk_model_t *m = &t->model;
+    for (int c = 0; c < nc; c++) {
+        if (!g->inside[c]) continue;
+        double d = t->dist[i][c] < 0.3f ? 0.3 : t->dist[i][c];
+        double v = m->grx[i] - 10.0 * m->n * log10(d);
+        const uint8_t *cr = &t->cross[i][(size_t)c * TRK_MAX_MAT];
+        for (int k = 0; k < t->n_mats; k++) v -= cr[k] * t->mats[k].value;
+        t->pred[i][c] = (float)v;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Model fit                                                           */
+
+typedef struct {
+    double y, w;
+    int    rx, tx_node, beacon;  /* indices; -1 if none */
+    double logd;
+    uint8_t cr[TRK_MAX_MAT];
+} row_t;
+
+/* Solve A x = b in place, also inverting A (Gauss-Jordan, A is SPD). */
+static bool solve_inv(double *A, double *b, int n, double *inv)
+{
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++) inv[i * n + j] = i == j;
+    for (int c = 0; c < n; c++) {
+        int piv = c;
+        for (int r = c + 1; r < n; r++) if (fabs(A[r * n + c]) > fabs(A[piv * n + c])) piv = r;
+        if (fabs(A[piv * n + c]) < 1e-12) return false;
+        if (piv != c) {
+            for (int k = 0; k < n; k++) {
+                double t1 = A[c * n + k]; A[c * n + k] = A[piv * n + k]; A[piv * n + k] = t1;
+                double t2 = inv[c * n + k]; inv[c * n + k] = inv[piv * n + k]; inv[piv * n + k] = t2;
+            }
+            double tb = b[c]; b[c] = b[piv]; b[piv] = tb;
+        }
+        double d = A[c * n + c];
+        for (int k = 0; k < n; k++) { A[c * n + k] /= d; inv[c * n + k] /= d; }
+        b[c] /= d;
+        for (int r = 0; r < n; r++) {
+            if (r == c) continue;
+            double f = A[r * n + c];
+            if (f == 0) continue;
+            for (int k = 0; k < n; k++) { A[r * n + k] -= f * A[c * n + k]; inv[r * n + k] -= f * inv[c * n + k]; }
+            b[r] -= f * b[c];
+        }
+    }
+    return true;
 }
 
 static void fit_model(tracker_t *t)
 {
-    /* Samples: node-to-node links with known distance. */
-    double sx = 0, sy = 0, sxx = 0, sxy = 0;
-    int k = 0;
-    double xs[TRK_MAX_NODES * TRK_MAX_NODES], ys[TRK_MAX_NODES * TRK_MAX_NODES];
+    int N = t->n_nodes, M = t->n_mats;
+    char beacons[TRK_MAX_CAL][TRK_ADDR_LEN];
+    int B = 0;
+    row_t *rows = malloc(sizeof(row_t) * (size_t)(TRK_MAX_NODES * TRK_MAX_NODES + TRK_MAX_CAL * TRK_MAX_NODES));
+    int R = 0;
+    const double model_var = 3.0 * 3.0;
+
+    /* (a) node-to-node links */
     for (int i = 0; i < t->n_devs; i++) {
         const trk_device_t *d = &t->devs[i];
         if (d->node < 0) continue;
         int tx = d->node;
-        for (int rx = 0; rx < t->n_nodes; rx++) {
+        for (int rx = 0; rx < N; rx++) {
             const trk_link_t *l = &d->links[rx];
             if (rx == tx || !l->used || (int)l->windows < t->params.min_windows) continue;
             double dist = trk_node_distance(t, rx, tx);
-            if (dist < 0.3) continue; /* positions unset or co-located */
-            double x = log10(dist);
-            double y = l->mean - t->nodes[tx].tx1m;
-            xs[k] = x;
-            ys[k] = y;
-            sx += x; sy += y; sxx += x * x; sxy += x * y;
-            k++;
+            if (dist < 0.3) continue;
+            row_t *r = &rows[R++];
+            double var = l->windows > 1 ? l->m2 / (l->windows - 1) : 4;
+            r->y = l->mean - t->nodes[tx].tx1m;
+            r->w = 1.0 / (model_var + var / l->windows);
+            r->rx = rx;
+            r->tx_node = tx;
+            r->beacon = -1;
+            r->logd = log10(dist);
+            path_crossings(t, t->nodes[tx].pos, t->nodes[rx].pos, r->cr);
         }
     }
-    trk_model_t *m = &t->model;
-    m->samples = k;
-    if (k == 0) {
-        m->n = t->params.default_n;
-        m->b = 0;
-        m->fit = "default";
-        m->rmse = 0;
-        return;
+    /* (b) calibration captures */
+    for (int s = 0; s < t->n_cal; s++) {
+        const trk_cal_t *c = &t->cal[s];
+        int txn = trk_find_node(t, c->beacon), b = -1;
+        if (txn < 0) {
+            for (int k = 0; k < B; k++) if (strcmp(beacons[k], c->beacon) == 0) b = k;
+            if (b < 0 && B < TRK_MAX_CAL) {
+                snprintf(beacons[B], TRK_ADDR_LEN, "%s", c->beacon);
+                b = B++;
+            }
+        }
+        for (int k = 0; k < c->n; k++) {
+            int rx = trk_find_node(t, c->obs[k].node);
+            if (rx < 0 || c->obs[k].windows <= 0 || rx == txn) continue;
+            const double *np = t->nodes[rx].pos;
+            double dx = c->pos[0] - np[0], dy = c->pos[1] - np[1], dz = c->pos[2] - np[2];
+            double dist = sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 0.3) dist = 0.3;
+            row_t *r = &rows[R++];
+            r->y = c->obs[k].mean - (txn >= 0 ? t->nodes[txn].tx1m : 0);
+            r->w = 1.0 / (model_var + c->obs[k].sd * c->obs[k].sd / c->obs[k].windows);
+            r->rx = rx;
+            r->tx_node = txn;
+            r->beacon = b;
+            r->logd = log10(dist);
+            path_crossings(t, c->pos, np, r->cr);
+        }
     }
-    double var_x = sxx / k - (sx / k) * (sx / k);
-    if (k >= 3 && var_x > 0.005) {
-        /* y = b + slope * x */
-        double slope = (k * sxy - sx * sy) / (k * sxx - sx * sx);
-        double b = (sy - slope * sx) / k;
-        double n = -slope / 10.0;
-        if (n < 1.2) n = 1.2;
-        if (n > 5.0) n = 5.0;
-        m->n = n;
-        m->b = (sy + 10.0 * n * sx) / k; /* refit offset with the clamped n */
-        (void)b;
-        m->fit = "full";
-    } else {
-        /* All links at about the same distance: only the offset is observable. */
-        m->n = t->params.default_n;
-        m->b = (sy + 10.0 * m->n * sx) / k;
-        m->fit = "offset";
+
+    /* parameters: grx[N] gtx[N] n L[M] P0[B] */
+    int P = 2 * N + 1 + M + B;
+    int in = 2 * N, iL = 2 * N + 1, iB = 2 * N + 1 + M;
+    double *A = calloc((size_t)P * P, sizeof(double)), *bv = calloc((size_t)P, sizeof(double));
+    double *inv = malloc(sizeof(double) * (size_t)P * P), *mu = malloc(sizeof(double) * (size_t)P);
+    double *x = malloc(sizeof(double) * (size_t)P);
+
+    for (int k = 0; k < P; k++) {
+        double m, sd;
+        if (k < 2 * N) { m = 0; sd = 4; }
+        else if (k == in) { m = t->params.default_n; sd = 0.6; }
+        else if (k < iB) { m = t->mats[k - iL].prior; sd = t->mats[k - iL].prior_sd; }
+        else { m = t->params.default_p0; sd = 15; }
+        mu[k] = m;
+        A[k * P + k] += 1.0 / (sd * sd);
+        bv[k] += m / (sd * sd);
     }
-    double se = 0;
-    for (int i = 0; i < k; i++) {
-        double r = ys[i] - (m->b - 10.0 * m->n * xs[i]);
-        se += r * r;
+    for (int m = 0; m < M; m++) t->mats[m].uses = 0;
+    for (int r = 0; r < R; r++) {
+        row_t *rw = &rows[r];
+        int idx[2 + 1 + 1 + TRK_MAX_MAT + 1];
+        double coef[2 + 1 + 1 + TRK_MAX_MAT + 1];
+        int k = 0;
+        idx[k] = rw->rx; coef[k++] = 1;
+        if (rw->tx_node >= 0) { idx[k] = N + rw->tx_node; coef[k++] = 1; }
+        idx[k] = in; coef[k++] = -10 * rw->logd;
+        for (int m = 0; m < M; m++) {
+            if (rw->cr[m]) { idx[k] = iL + m; coef[k++] = -rw->cr[m]; t->mats[m].uses++; }
+        }
+        if (rw->beacon >= 0) { idx[k] = iB + rw->beacon; coef[k++] = 1; }
+        for (int a = 0; a < k; a++) {
+            bv[idx[a]] += rw->w * coef[a] * rw->y;
+            for (int c = 0; c < k; c++) A[idx[a] * P + idx[c]] += rw->w * coef[a] * coef[c];
+        }
     }
-    m->rmse = sqrt(se / k);
+    memcpy(x, bv, sizeof(double) * (size_t)P);
+    trk_model_t *mdl = &t->model;
+    if (solve_inv(A, x, P, inv)) {
+        for (int i = 0; i < N; i++) {
+            mdl->grx[i] = x[i];
+            mdl->gtx[i] = x[N + i];
+            mdl->grx_sd[i] = sqrt(fmax(inv[i * P + i], 0));
+            mdl->gtx_sd[i] = sqrt(fmax(inv[(N + i) * P + N + i], 0));
+        }
+        mdl->n = x[in];
+        mdl->n_sd = sqrt(fmax(inv[in * P + in], 0));
+        for (int m = 0; m < M; m++) {
+            t->mats[m].value = fmax(x[iL + m], 0); /* a wall can't amplify */
+            t->mats[m].sd = sqrt(fmax(inv[(iL + m) * P + iL + m], 0));
+        }
+        double se = 0, sw = 0;
+        for (int r = 0; r < R; r++) {
+            row_t *rw = &rows[r];
+            double pred = mdl->grx[rw->rx] - 10 * mdl->n * rw->logd;
+            if (rw->tx_node >= 0) pred += mdl->gtx[rw->tx_node];
+            if (rw->beacon >= 0) pred += x[iB + rw->beacon];
+            for (int m = 0; m < M; m++) pred -= rw->cr[m] * t->mats[m].value;
+            se += (rw->y - pred) * (rw->y - pred);
+            sw += 1;
+        }
+        mdl->rmse = sw > 0 ? sqrt(se / sw) : 0;
+        mdl->samples = R;
+        mdl->fit = R ? "fitted" : "prior";
+    }
+    (void)mu;
+    free(A); free(bv); free(inv); free(mu); free(x); free(rows);
+    t->need_fit = false;
+}
+
+double trk_link_predict(tracker_t *t, int rx, int tx)
+{
+    uint8_t cr[TRK_MAX_MAT];
+    double d = trk_node_distance(t, rx, tx);
+    if (d < 0.3) d = 0.3;
+    path_crossings(t, t->nodes[tx].pos, t->nodes[rx].pos, cr);
+    double v = t->nodes[tx].tx1m + t->model.gtx[tx] + t->model.grx[rx] - 10 * t->model.n * log10(d);
+    for (int k = 0; k < t->n_mats; k++) v -= cr[k] * t->mats[k].value;
+    return v;
 }
 
 /* ------------------------------------------------------------------ */
 /* Positioning                                                         */
 
-static double rssi_to_dist(const tracker_t *t, double p0, double rssi)
+typedef struct {
+    int    node;
+    double rssi;
+    bool   heard;
+} obs_t;
+
+static double log_ncdf(double z)
 {
-    double d = pow(10.0, (p0 + t->model.b - rssi) / (10.0 * t->model.n));
-    if (d < 0.1) d = 0.1;
-    if (d > 50) d = 50;
-    return d;
+    double p = 0.5 * erfc(-z / sqrt(2.0));
+    return p > 1e-13 ? log(p) : -30;
 }
 
-static void solve(tracker_t *t, trk_device_t *d, double now)
+/* Log-likelihood per inside cell into ll[]; returns max. */
+static double likelihood(const tracker_t *t, const obs_t *o, int n, double mu, double sd0, float *ll)
 {
-    double px[TRK_MAX_NODES], py[TRK_MAX_NODES], r[TRK_MAX_NODES], w[TRK_MAX_NODES];
+    const trk_grid_t *g = &t->grid;
+    int nc = g->nx * g->ny;
+    double s2 = t->params.sigma_db * t->params.sigma_db, p2 = sd0 * sd0, best = -DBL_MAX;
     int k = 0;
-    double p0 = d->node >= 0 ? t->nodes[d->node].tx1m : d->p0;
-    for (int i = 0; i < t->n_nodes; i++) {
-        const trk_link_t *l = &d->links[i];
-        if (!l->used || now - l->last_seen > t->params.link_timeout || i == d->node) continue;
-        const trk_node_t *n = &t->nodes[i];
-        double dist = rssi_to_dist(t, p0, l->ema);
-        double dz = n->pos[2] - (d->node >= 0 ? t->nodes[d->node].pos[2] : t->params.device_z);
-        double h2 = dist * dist - dz * dz;
-        px[k] = n->pos[0];
-        py[k] = n->pos[1];
-        r[k] = h2 > 0.01 ? sqrt(h2) : 0.1;
-        double ww = r[k] < 0.5 ? 0.5 : r[k];
-        w[k] = 1.0 / (ww * ww);
-        k++;
-    }
-    d->used = k;
-    if (k == 0) {
-        d->has_pos = false;
-        return;
-    }
-
-    double x, y, err;
-    if (k == 1) {
-        x = px[0];
-        y = py[0];
-        err = r[0];
-    } else if (k == 2) {
-        double f = r[0] / (r[0] + r[1]);
-        x = px[0] + f * (px[1] - px[0]);
-        y = py[0] + f * (py[1] - py[0]);
-        double base = hypot(px[1] - px[0], py[1] - py[0]);
-        err = fabs(r[0] + r[1] - base) / 2 + 0.5;
-    } else {
-        /* Weighted Gauss-Newton on sum w_i (|p - n_i| - r_i)^2 from the weighted centroid. */
-        double sw = 0;
-        x = y = 0;
-        for (int i = 0; i < k; i++) {
-            x += w[i] * px[i];
-            y += w[i] * py[i];
-            sw += w[i];
-        }
-        x /= sw;
-        y /= sw;
-        for (int it = 0; it < 20; it++) {
-            double a11 = 0, a12 = 0, a22 = 0, g1 = 0, g2 = 0;
-            for (int i = 0; i < k; i++) {
-                double dx = x - px[i], dy = y - py[i];
-                double dist = sqrt(dx * dx + dy * dy);
-                if (dist < 1e-6) dist = 1e-6;
-                double jx = dx / dist, jy = dy / dist, res = dist - r[i];
-                a11 += w[i] * jx * jx;
-                a12 += w[i] * jx * jy;
-                a22 += w[i] * jy * jy;
-                g1 += w[i] * jx * res;
-                g2 += w[i] * jy * res;
+    for (int i = 0; i < n; i++) k += o[i].heard;
+    for (int c = 0; c < nc; c++) {
+        if (!g->inside[c]) continue;
+        double sx = 0;
+        for (int i = 0; i < n; i++) if (o[i].heard) sx += o[i].rssi - t->pred[o[i].node][c];
+        double p0 = (sx / s2 + mu / p2) / (k / s2 + 1 / p2);
+        double v = -(p0 - mu) * (p0 - mu) / (2 * p2);
+        for (int i = 0; i < n; i++) {
+            if (o[i].heard) {
+                double e = o[i].rssi - t->pred[o[i].node][c] - p0;
+                v -= e * e / (2 * s2);
+            } else {
+                double m = p0 + t->pred[o[i].node][c];
+                v += log_ncdf((t->params.sensitivity - m) / t->params.sigma_db);
             }
-            double det = a11 * a22 - a12 * a12;
-            if (fabs(det) < 1e-12) break;
-            double sx = (a22 * g1 - a12 * g2) / det;
-            double sy = (a11 * g2 - a12 * g1) / det;
-            x -= sx;
-            y -= sy;
-            if (sx * sx + sy * sy < 1e-6) break;
         }
-        double se = 0;
-        for (int i = 0; i < k; i++) {
-            double res = hypot(x - px[i], y - py[i]) - r[i];
-            se += w[i] * res * res;
-        }
-        err = sqrt(se / sw);
+        ll[c] = (float)v;
+        if (v > best) best = v;
     }
+    return best;
+}
 
-    if (d->has_pos) {
-        d->pos[0] += t->params.pos_alpha * (x - d->pos[0]);
-        d->pos[1] += t->params.pos_alpha * (y - d->pos[1]);
-        d->err += t->params.pos_alpha * (err - d->err);
-    } else {
-        d->pos[0] = x;
-        d->pos[1] = y;
-        d->err = err;
-        d->has_pos = true;
+static void blur(const trk_grid_t *g, float *p, double sigma_m)
+{
+    int r = (int)ceil(3 * sigma_m / g->cell);
+    if (r < 1) return;
+    if (r > 30) r = 30;
+    double k[61], ks = 0;
+    for (int i = -r; i <= r; i++) {
+        k[i + r] = exp(-0.5 * (i * g->cell / sigma_m) * (i * g->cell / sigma_m));
+        ks += k[i + r];
     }
+    int nx = g->nx, ny = g->ny;
+    float *tmp = malloc(sizeof(float) * (size_t)nx * ny);
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) {
+            double s = 0;
+            for (int i = -r; i <= r; i++) {
+                int xx = x + i;
+                if (xx >= 0 && xx < nx) s += k[i + r] * p[y * nx + xx];
+            }
+            tmp[y * nx + x] = (float)(s / ks);
+        }
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) {
+            double s = 0;
+            for (int i = -r; i <= r; i++) {
+                int yy = y + i;
+                if (yy >= 0 && yy < ny) s += k[i + r] * tmp[yy * nx + x];
+            }
+            p[y * nx + x] = (float)(s / ks);
+        }
+    free(tmp);
+}
+
+/* Normalize over inside cells, return mean / 1-sigma radius. */
+static void moments(const trk_grid_t *g, float *p, double *mx, double *my, double *err)
+{
+    int nc = g->nx * g->ny;
+    double s = 0, sx = 0, sy = 0;
+    for (int c = 0; c < nc; c++) {
+        if (!g->inside[c]) { p[c] = 0; continue; }
+        double x, y;
+        cell_center(g, c, &x, &y);
+        s += p[c];
+        sx += p[c] * x;
+        sy += p[c] * y;
+    }
+    if (s <= 0) { *mx = *my = 0; *err = 99; return; }
+    *mx = sx / s;
+    *my = sy / s;
+    double v = 0;
+    for (int c = 0; c < nc; c++) {
+        if (!p[c]) continue;
+        p[c] = (float)(p[c] / s);
+        double x, y;
+        cell_center(g, c, &x, &y);
+        v += p[c] * ((x - *mx) * (x - *mx) + (y - *my) * (y - *my));
+    }
+    *err = sqrt(v);
+}
+
+static void p0_prior(const tracker_t *t, const trk_device_t *d, double *mu, double *sd)
+{
+    if (d->node >= 0) {
+        *mu = t->nodes[d->node].tx1m + t->model.gtx[d->node];
+        *sd = 2;
+    } else if (d->p0_known) {
+        *mu = d->p0;
+        *sd = 4;
+    } else {
+        *mu = t->params.default_p0;
+        *sd = 12;
+    }
+}
+
+static void update_device(tracker_t *t, trk_device_t *d, double now, float *ll)
+{
+    obs_t o[TRK_MAX_NODES];
+    int n = 0, heard = 0, missing = 0;
+    for (int i = 0; i < t->n_nodes; i++) {
+        if (!t->tables_ok[i] || i == d->node) continue;
+        const trk_link_t *l = &d->links[i];
+        if (l->used && now - l->last_seen <= t->params.link_fresh) {
+            o[n].node = i;
+            o[n].rssi = l->ema;
+            o[n].heard = true;
+            n++;
+            heard++;
+        } else if (t->nodes[i].online && (!l->used || now - l->last_seen > t->params.link_missing)) {
+            o[n].node = i;
+            o[n].heard = false;
+            n++;
+            missing++;
+        }
+    }
+    d->used = heard;
+    d->missing = missing;
+    if (!heard) return;
+
+    const trk_grid_t *g = &t->grid;
+    int nc = g->nx * g->ny;
+    double mu, sd0;
+    p0_prior(t, d, &mu, &sd0);
+    double best = likelihood(t, o, n, mu, sd0, ll);
+
+    if (!d->post) {
+        d->post = malloc(sizeof(float) * (size_t)nc);
+        for (int c = 0; c < nc; c++) d->post[c] = g->inside[c] ? 1.0f : 0.0f;
+    } else {
+        double dt = now - d->post_t;
+        if (dt > 30) dt = 30;
+        if (dt > 0) blur(g, d->post, t->params.speed * sqrt(dt) + 0.05);
+        int ins = 0;
+        for (int c = 0; c < nc; c++) ins += g->inside[c];
+        float floor_p = 0.01f / (ins ? ins : 1);
+        for (int c = 0; c < nc; c++) if (g->inside[c]) d->post[c] = d->post[c] * 0.99f + floor_p;
+    }
+    for (int c = 0; c < nc; c++) {
+        if (g->inside[c]) d->post[c] *= (float)exp(ll[c] - best);
+    }
+    moments(g, d->post, &d->pos[0], &d->pos[1], &d->err);
+    d->post_t = now;
+    d->has_pos = true;
+}
+
+bool trk_locate(tracker_t *t, const trk_cal_t *cal, double p0, double p0_sd, double out[2], double *err)
+{
+    if (t->need_grid) build_grid(t);
+    obs_t o[TRK_MAX_NODES];
+    int n = 0, heard = 0;
+    int skip = trk_find_node(t, cal->beacon);
+    for (int k = 0; k < cal->n; k++) {
+        int i = trk_find_node(t, cal->obs[k].node);
+        if (i < 0 || i == skip || !t->tables_ok[i]) continue;
+        o[n].node = i;
+        o[n].heard = cal->obs[k].windows > 0;
+        o[n].rssi = cal->obs[k].mean;
+        heard += o[n].heard;
+        n++;
+    }
+    if (!heard) return false;
+    int nc = t->grid.nx * t->grid.ny;
+    float *ll = malloc(sizeof(float) * (size_t)nc);
+    if (p0_sd < 0) { p0 = t->params.default_p0; p0_sd = 12; }
+    double best = likelihood(t, o, n, p0, p0_sd, ll);
+    for (int c = 0; c < nc; c++) ll[c] = t->grid.inside[c] ? (float)exp(ll[c] - best) : 0;
+    moments(&t->grid, ll, &out[0], &out[1], err);
+    free(ll);
+    return true;
 }
 
 void trk_update(tracker_t *t, double now)
 {
-    /* forget stale devices */
+    /* forget stale devices (keep node beacons) */
     int j = 0;
     for (int i = 0; i < t->n_devs; i++) {
         if (now - t->devs[i].last_seen <= t->params.device_timeout || t->devs[i].node >= 0) {
             if (i != j) t->devs[j] = t->devs[i];
             j++;
+        } else {
+            free(t->devs[i].post);
         }
     }
     t->n_devs = j;
 
     for (int i = 0; i < t->n_nodes; i++) {
         trk_node_t *n = &t->nodes[i];
-        if (n->online && now - n->last_report > 30 && now - n->last_status > 90) {
-            n->online = false;
-        }
+        if (n->online && now - n->last_report > 30 && now - n->last_status > 90) n->online = false;
     }
 
-    fit_model(t);
-    for (int i = 0; i < t->n_devs; i++) {
-        solve(t, &t->devs[i], now);
+    if (t->need_grid) build_grid(t);
+    bool tables_changed = false;
+    for (int i = 0; i < t->n_nodes; i++) {
+        if (!t->tables_ok[i] || memcmp(t->table_pos[i], t->nodes[i].pos, sizeof(t->table_pos[i])) != 0) {
+            build_node_table(t, i);
+            tables_changed = true;
+        }
     }
+    static double last_fit;
+    if (t->need_fit || tables_changed || now - last_fit > 10) {
+        fit_model(t);
+        last_fit = now;
+        for (int i = 0; i < t->n_nodes; i++) if (t->tables_ok[i]) build_pred(t, i);
+    }
+
+    int nc = t->grid.nx * t->grid.ny;
+    float *ll = malloc(sizeof(float) * (size_t)(nc ? nc : 1));
+    for (int i = 0; i < t->n_devs; i++) update_device(t, &t->devs[i], now, ll);
+    free(ll);
 }
 
 /* ------------------------------------------------------------------ */
@@ -497,10 +1002,19 @@ cJSON *trk_state_json(const tracker_t *t, double now)
     cJSON *o = cJSON_CreateObject();
     cJSON *m = cJSON_AddObjectToObject(o, "model");
     cJSON_AddItemToObject(m, "n", num_round(t->model.n, 100));
-    cJSON_AddItemToObject(m, "b", num_round(t->model.b, 100));
     cJSON_AddNumberToObject(m, "samples", t->model.samples);
     cJSON_AddItemToObject(m, "rmse", num_round(t->model.rmse, 100));
     cJSON_AddStringToObject(m, "fit", t->model.fit);
+    cJSON *mats = cJSON_AddArrayToObject(m, "losses");
+    for (int i = 0; i < t->n_mats; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "name", t->mats[i].name);
+        cJSON_AddBoolToObject(e, "object", t->mats[i].object);
+        cJSON_AddItemToObject(e, "db", num_round(t->mats[i].value, 10));
+        cJSON_AddItemToObject(e, "sd", num_round(t->mats[i].sd, 10));
+        cJSON_AddNumberToObject(e, "uses", t->mats[i].uses);
+        cJSON_AddItemToArray(mats, e);
+    }
 
     cJSON *nodes = cJSON_AddArrayToObject(o, "nodes");
     for (int i = 0; i < t->n_nodes; i++) {
@@ -512,33 +1026,15 @@ cJSON *trk_state_json(const tracker_t *t, double now)
         for (int k = 0; k < 3; k++) cJSON_AddItemToArray(p, num_round(n->pos[k], 1000));
         cJSON_AddBoolToObject(e, "online", n->online);
         cJSON_AddNumberToObject(e, "tx1m", n->tx1m);
+        cJSON_AddItemToObject(e, "grx", num_round(t->model.grx[i], 10));
+        cJSON_AddItemToObject(e, "gtx", num_round(t->model.gtx[i], 10));
         cJSON_AddItemToArray(nodes, e);
     }
 
-    cJSON *links = cJSON_AddArrayToObject(o, "links");
     cJSON *devs = cJSON_AddArrayToObject(o, "devices");
     for (int i = 0; i < t->n_devs; i++) {
         const trk_device_t *d = &t->devs[i];
         if (now - d->last_seen > t->params.device_timeout) continue;
-
-        if (d->node >= 0) {
-            for (int rx = 0; rx < t->n_nodes; rx++) {
-                const trk_link_t *l = &d->links[rx];
-                if (!l->used || rx == d->node) continue;
-                cJSON *e = cJSON_CreateObject();
-                cJSON_AddStringToObject(e, "rx", t->nodes[rx].id);
-                cJSON_AddStringToObject(e, "tx", t->nodes[d->node].id);
-                cJSON_AddItemToObject(e, "rssi", num_round(l->ema, 10));
-                cJSON_AddItemToObject(e, "mean", num_round(l->mean, 10));
-                cJSON_AddItemToObject(e, "std", num_round(l->windows > 1 ? sqrt(l->m2 / (l->windows - 1)) : 0, 10));
-                cJSON_AddNumberToObject(e, "windows", l->windows);
-                double dist = trk_node_distance(t, rx, d->node);
-                cJSON_AddItemToObject(e, "d", num_round(dist, 1000));
-                cJSON_AddItemToObject(e, "pred", num_round(trk_predict(t, t->nodes[d->node].tx1m, dist), 10));
-                cJSON_AddItemToArray(links, e);
-            }
-        }
-
         cJSON *e = cJSON_CreateObject();
         cJSON_AddStringToObject(e, "a", d->addr);
         if (d->name[0]) cJSON_AddStringToObject(e, "name", d->name);
@@ -550,10 +1046,11 @@ cJSON *trk_state_json(const tracker_t *t, double now)
             cJSON_AddItemToArray(p, num_round(d->pos[1], 100));
             cJSON_AddItemToObject(e, "err", num_round(d->err, 100));
         }
+        cJSON_AddNumberToObject(e, "nodes", d->used);
         cJSON *rs = cJSON_AddObjectToObject(e, "rssi");
         for (int k = 0; k < t->n_nodes; k++) {
             const trk_link_t *l = &d->links[k];
-            if (l->used && now - l->last_seen <= t->params.link_timeout) {
+            if (l->used && now - l->last_seen <= t->params.link_fresh) {
                 cJSON_AddItemToObject(rs, t->nodes[k].id, num_round(l->ema, 10));
             }
         }

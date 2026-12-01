@@ -263,21 +263,38 @@ so nodes flashed before OTA support need one last USB flash.
 
 `common/tracker.c`, shared by the app and the hub.
 
-- Per (device, node) link: EMA of the window mean RSSI (positioning) and
-  Welford mean / variance over windows (calibration stats).
-- P0 (RSSI at 1 m) per transmitter: node beacon `tx1m`, iBeacon measured
-  power, advertised TX power - 41 dB, else a default (-59).
-- Model `rssi = P0 + b - 10 n log10(d)`, fitted from node-to-node links with
-  known distance: offset `b` only when all distances are similar, `b` and `n`
-  otherwise.
-- Position: ranges from the model, projected to the horizontal plane using an
-  assumed device height; weighted Gauss-Newton (weights 1/r^2) for 3+ nodes,
-  interpolation for 2, the node position for 1; then exponential smoothing.
-- Nodes are positioned too (from the other nodes), which gives a live accuracy
-  check against their known positions.
+**Propagation model** (dB):
 
-Next: per-receiver gain offsets, wall attenuation from the floorplan,
-fingerprinting from calibration points, and linking rotating random addresses.
+    rssi = P0_tx + gtx_tx + grx_rx - 10 n log10(d) - sum_m L_m * crossings_m
+
+- `P0_tx`: transmitter's RSSI at 1 m: node `tx1m`, iBeacon measured power,
+  advertised TX power - 41 dB; unknown for most devices (estimated per cell).
+- `gtx` / `grx`: per-node TX / RX gain offsets (boards differ by a few dB).
+- `L_m`: loss per crossing, per wall material and per object type, from the
+  floorplan / scene (a path crosses an object if its 2D footprint is cut and
+  the path is below the object's top at that point).
+- Fitted by ridge regression around physical priors (e.g. drywall 3 +/- 2 dB,
+  concrete 10 +/- 4, appliance 8 +/- 4) from node-to-node links and
+  calibration captures. Unknown calibration beacons get their own P0 term.
+
+**Grid filter.** 20 cm cells over the floorplan (cells outside the walls are
+excluded). Per update and device:
+
+- prior = previous posterior, Gaussian-blurred by `speed * sqrt(dt)` (walking
+  speed) plus a small uniform floor
+- likelihood per cell: Gaussian residuals (sigma 5 dB) for nodes that heard
+  the device, with its P0 estimated in closed form per cell (with a prior);
+  for online nodes that did *not* hear it, P(predicted RSSI < sensitivity)
+- position = posterior mean, error = 1-sigma radius
+
+Nodes are positioned too (from the other nodes), as a live accuracy check.
+
+**Calibration.** Captures of a beacon at known points (app: Calibrate tab)
+are stored in `calibration.json` and added to the fit; the app reports the
+localisation error at each captured point.
+
+Next: fingerprinting from calibration captures, linking rotating random
+addresses, per-room probabilities.
 
 ## Desktop app
 

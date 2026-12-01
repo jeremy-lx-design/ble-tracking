@@ -40,6 +40,8 @@ void    live_draw_connection(live_t *l);
 bool    live_draw_map(live_t *l, const char *place_id, const char *place_name, double out_xy[2]);
 void    live_draw_devices(live_t *l);
 void    live_draw_links(live_t *l);
+void    live_draw_calibrate(live_t *l);
+void    live_load_calibration(live_t *l);
 
 const tracker_t *live_tracker(const live_t *l);
 
