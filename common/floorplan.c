@@ -1,5 +1,7 @@
 #include "floorplan.h"
 
+#include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,17 +77,77 @@ bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap)
 
     const cJSON *e;
     const cJSON *walls = cJSON_GetObjectItemCaseSensitive(o, "walls");
-    fp->walls = calloc((size_t)cJSON_GetArraySize(walls) + 1, sizeof(fp_wall_t));
+    /* Scene files (bletrack-scene) have openings per wall: each one can add
+     * two segments (rest of the wall + window glass). */
+    int cap = 1;
     cJSON_ArrayForEach(e, walls)
     {
-        fp_wall_t *w = &fp->walls[fp->n_walls];
-        if (!get_xy(cJSON_GetObjectItemCaseSensitive(e, "a"), w->a) ||
-            !get_xy(cJSON_GetObjectItemCaseSensitive(e, "b"), w->b)) continue;
+        cap += 1 + 2 * cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(e, "openings"));
+    }
+    fp->walls = calloc((size_t)cap, sizeof(fp_wall_t));
+    cJSON_ArrayForEach(e, walls)
+    {
+        double a[2], b[2];
+        if (!get_xy(cJSON_GetObjectItemCaseSensitive(e, "a"), a) ||
+            !get_xy(cJSON_GetObjectItemCaseSensitive(e, "b"), b)) continue;
         const cJSON *mat = cJSON_GetObjectItemCaseSensitive(e, "material");
-        snprintf(w->material, sizeof(w->material), "%s", cJSON_IsString(mat) ? mat->valuestring : "");
-        grow(fp, w->a);
-        grow(fp, w->b);
-        fp->n_walls++;
+        const char *material = cJSON_IsString(mat) ? mat->valuestring : "";
+        grow(fp, a);
+        grow(fp, b);
+
+        double dx = b[0] - a[0], dy = b[1] - a[1], L = sqrt(dx * dx + dy * dy);
+        if (L < 1e-6) continue;
+        double ex = dx / L, ey = dy / L;
+
+        /* openings sorted by position: doors become gaps, windows glass */
+        const cJSON *ops = cJSON_GetObjectItemCaseSensitive(e, "openings");
+        int n = cJSON_GetArraySize(ops);
+        double from[64], to[64];
+        bool glass[64];
+        int k = 0;
+        const cJSON *op;
+        cJSON_ArrayForEach(op, ops)
+        {
+            if (k >= 64) break;
+            const cJSON *f = cJSON_GetObjectItemCaseSensitive(op, "from");
+            const cJSON *t = cJSON_GetObjectItemCaseSensitive(op, "to");
+            const cJSON *ty = cJSON_GetObjectItemCaseSensitive(op, "type");
+            if (!cJSON_IsNumber(f) || !cJSON_IsNumber(t)) continue;
+            from[k] = f->valuedouble;
+            to[k] = t->valuedouble;
+            glass[k] = cJSON_IsString(ty) && strcmp(ty->valuestring, "window") == 0;
+            k++;
+        }
+        n = k;
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (from[j] < from[i]) {
+                    double tf = from[i], tt = to[i];
+                    bool tg = glass[i];
+                    from[i] = from[j]; to[i] = to[j]; glass[i] = glass[j];
+                    from[j] = tf; to[j] = tt; glass[j] = tg;
+                }
+            }
+        }
+        double cur = 0;
+        for (int i = 0; i <= n; i++) {
+            double f = i < n ? from[i] : L;
+            if (f > cur + 0.02) {
+                fp_wall_t *w = &fp->walls[fp->n_walls++];
+                w->a[0] = a[0] + ex * cur; w->a[1] = a[1] + ey * cur;
+                w->b[0] = a[0] + ex * f;   w->b[1] = a[1] + ey * f;
+                snprintf(w->material, sizeof(w->material), "%s", material);
+            }
+            if (i < n) {
+                if (glass[i]) {
+                    fp_wall_t *w = &fp->walls[fp->n_walls++];
+                    w->a[0] = a[0] + ex * from[i]; w->a[1] = a[1] + ey * from[i];
+                    w->b[0] = a[0] + ex * to[i];   w->b[1] = a[1] + ey * to[i];
+                    snprintf(w->material, sizeof(w->material), "glass");
+                }
+                if (to[i] > cur) cur = to[i];
+            }
+        }
     }
 
     const cJSON *rooms = cJSON_GetObjectItemCaseSensitive(o, "rooms");
@@ -111,7 +173,8 @@ bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap)
     }
 
     const cJSON *pts = cJSON_GetObjectItemCaseSensitive(o, "calibration_points");
-    fp->points = calloc((size_t)cJSON_GetArraySize(pts) + 1, sizeof(fp_point_t));
+    const cJSON *marks = cJSON_GetObjectItemCaseSensitive(o, "markers"); /* scene file */
+    fp->points = calloc((size_t)(cJSON_GetArraySize(pts) + cJSON_GetArraySize(marks)) + 1, sizeof(fp_point_t));
     cJSON_ArrayForEach(e, pts)
     {
         fp_point_t *pt = &fp->points[fp->n_points];
@@ -125,7 +188,21 @@ bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap)
         fp->n_points++;
     }
     const cJSON *nodes = cJSON_GetObjectItemCaseSensitive(o, "nodes");
-    fp->nodes = calloc((size_t)cJSON_GetArraySize(nodes) + 1, sizeof(fp_point_t));
+    fp->nodes = calloc((size_t)(cJSON_GetArraySize(nodes) + cJSON_GetArraySize(marks)) + 1, sizeof(fp_point_t));
+    cJSON_ArrayForEach(e, marks)
+    {
+        const cJSON *kind = cJSON_GetObjectItemCaseSensitive(e, "kind");
+        bool node = cJSON_IsString(kind) && strcmp(kind->valuestring, "node") == 0;
+        fp_point_t *pt = node ? &fp->nodes[fp->n_nodes] : &fp->points[fp->n_points];
+        const cJSON *pos = cJSON_GetObjectItemCaseSensitive(e, "pos");
+        if (!get_xy(pos, pt->pos)) continue;
+        const cJSON *z = cJSON_GetArrayItem(pos, 2);
+        pt->pos[2] = cJSON_IsNumber(z) ? z->valuedouble : 0;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(e, "id");
+        snprintf(pt->id, sizeof(pt->id), "%s", cJSON_IsString(id) ? id->valuestring : "");
+        grow(fp, pt->pos);
+        if (node) fp->n_nodes++; else fp->n_points++;
+    }
     cJSON_ArrayForEach(e, nodes)
     {
         fp_point_t *pt = &fp->nodes[fp->n_nodes];

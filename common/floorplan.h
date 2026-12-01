@@ -1,6 +1,8 @@
 /*
- * floorplan.json: walls (segments), rooms (polygons) and calibration points,
- * all in meters in the shared floorplan frame. See docs/examples/.
+ * floorplan.json: walls (segments), rooms (polygons), calibration points and
+ * planned node positions, all in meters in the shared floorplan frame. See
+ * docs/examples/. A bletrack-scene .scene.json loads too: walls are split at
+ * doors, windows become glass, markers become nodes / calibration points.
  */
 #ifndef BLETRACK_FLOORPLAN_H
 #define BLETRACK_FLOORPLAN_H

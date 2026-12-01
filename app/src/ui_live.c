@@ -313,7 +313,7 @@ void live_draw_connection(live_t *l)
     }
 
     igSeparatorText("Floorplan");
-    igInputTextWithHint("##fp", "path to floorplan.json", l->set->floorplan, sizeof(l->set->floorplan), 0, NULL, NULL);
+    igInputTextWithHint("##fp", "floorplan.json or .scene.json", l->set->floorplan, sizeof(l->set->floorplan), 0, NULL, NULL);
     igSameLine(0, -1);
     if (igButton("Load", V2(0, 0))) {
         load_floorplan(l);
