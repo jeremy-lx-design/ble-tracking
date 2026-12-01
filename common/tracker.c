@@ -151,6 +151,20 @@ void trk_set_calibration(tracker_t *t, const trk_cal_t *cal, int n)
     t->need_fit = true;
 }
 
+void trk_set_anchors(tracker_t *t, const trk_anchor_t *a, int n)
+{
+    if (n > TRK_MAX_ANCHORS) n = TRK_MAX_ANCHORS;
+    bool same = n == t->n_anchors;
+    for (int i = 0; same && i < n; i++) {
+        same = strcmp(a[i].addr, t->anchors[i].addr) == 0 && a[i].pos[0] == t->anchors[i].pos[0] &&
+               a[i].pos[1] == t->anchors[i].pos[1] && a[i].pos[2] == t->anchors[i].pos[2];
+    }
+    if (same) return;
+    for (int i = 0; i < n; i++) t->anchors[i] = a[i];
+    t->n_anchors = n;
+    t->need_fit = true;
+}
+
 int trk_find_node(const tracker_t *t, const char *id)
 {
     for (int i = 0; i < t->n_nodes; i++) {
@@ -666,9 +680,10 @@ static bool solve_inv(double *A, double *b, int n, double *inv)
 static void fit_model(tracker_t *t)
 {
     int N = t->n_nodes, M = t->n_mats;
-    char beacons[TRK_MAX_CAL][TRK_ADDR_LEN];
+    char beacons[TRK_MAX_CAL + TRK_MAX_ANCHORS][TRK_ADDR_LEN];
     int B = 0;
-    row_t *rows = malloc(sizeof(row_t) * (size_t)(TRK_MAX_NODES * TRK_MAX_NODES + TRK_MAX_CAL * TRK_MAX_NODES));
+    row_t *rows = malloc(sizeof(row_t) *
+                         (size_t)(TRK_MAX_NODES * TRK_MAX_NODES + (TRK_MAX_CAL + TRK_MAX_ANCHORS) * TRK_MAX_NODES));
     int R = 0;
     const double model_var = 3.0 * 3.0;
 
@@ -719,6 +734,38 @@ static void fit_model(tracker_t *t)
             r->beacon = b;
             r->logd = log10(dist);
             path_crossings(t, c->pos, np, r->cr);
+        }
+    }
+
+    /* (c) anchors: fixed devices at known positions, averaged since the last reset */
+    int used_anchors = 0;
+    for (int s = 0; s < t->n_anchors; s++) {
+        const trk_anchor_t *an = &t->anchors[s];
+        const trk_device_t *d = trk_find_device(t, an->addr);
+        if (!d || d->node >= 0) continue;
+        int b = -1;
+        for (int rx = 0; rx < N; rx++) {
+            const trk_link_t *l = &d->links[rx];
+            if (!l->used || (int)l->windows < t->params.min_windows) continue;
+            if (b < 0) {
+                if (B >= TRK_MAX_CAL + TRK_MAX_ANCHORS) break;
+                snprintf(beacons[B], TRK_ADDR_LEN, "%s", an->addr);
+                b = B++;
+                used_anchors++;
+            }
+            const double *np = t->nodes[rx].pos;
+            double dx = an->pos[0] - np[0], dy = an->pos[1] - np[1], dz = an->pos[2] - np[2];
+            double dist = sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 0.3) dist = 0.3;
+            row_t *r = &rows[R++];
+            double var = l->windows > 1 ? l->m2 / (l->windows - 1) : 4;
+            r->y = l->mean;
+            r->w = 1.0 / (model_var + var / l->windows);
+            r->rx = rx;
+            r->tx_node = -1;
+            r->beacon = b;
+            r->logd = log10(dist);
+            path_crossings(t, an->pos, np, r->cr);
         }
     }
 
@@ -784,6 +831,7 @@ static void fit_model(tracker_t *t)
         }
         mdl->rmse = sw > 0 ? sqrt(se / sw) : 0;
         mdl->samples = R;
+        mdl->anchors = used_anchors;
         mdl->fit = R ? "fitted" : "prior";
     }
     (void)mu;

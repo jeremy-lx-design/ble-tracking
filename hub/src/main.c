@@ -3,6 +3,7 @@
  * publishes positions / model / link stats to <prefix>/<system>/hub/state.
  * Optionally records every node message to a JSONL file.
  */
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +64,15 @@ static void sleep_ms(int ms)
 }
 
 typedef struct {
-    const char *broker, *user, *pass, *prefix, *system, *record, *floorplan, *sensors;
+    char   addr[TRK_ADDR_LEN];
+    double pos[3];
+} known_t;
+
+typedef struct {
+    const char *broker, *user, *pass, *prefix, *system, *record, *floorplan, *sensors, *replay;
+    double      duration;
+    known_t     anchors[TRK_MAX_ANCHORS], evals[TRK_MAX_ANCHORS];
+    int         n_anchors, n_evals;
     int         interval_ms;
     tracker_t   trk;
     FILE       *rec, *sens;
@@ -81,7 +90,96 @@ static void usage(void)
             "  --sensors FILE           append sensor readings (temperature, ...) to FILE every minute (CSV)\n"
             "  --floorplan FILE         floorplan.json or .scene.json (walls / objects in the model)\n"
             "  --default-p0 DBM         RSSI at 1 m for unknown devices (default -59)\n"
-            "  --device-z M             assumed device height (default 1.0)\n");
+            "  --device-z M             assumed device height (default 1.0)\n"
+            "  --anchor ADDR,X,Y,Z      fixed device at a known position, used in the model fit (repeat)\n"
+            "offline evaluation:\n"
+            "  --replay FILE            run a --record file through the tracker instead of MQTT\n"
+            "  --eval ADDR,X,Y,Z        report position error for this device (repeat)\n"
+            "  --duration S             replay only the first S seconds\n");
+}
+
+static bool parse_known(const char *v, known_t *k)
+{
+    char a[16];
+    if (sscanf(v, "%12[0-9a-fA-F],%lf,%lf,%lf", a, &k->pos[0], &k->pos[1], &k->pos[2]) != 4) return false;
+    for (char *p = a; *p; p++) *p = (char)((*p >= 'A' && *p <= 'F') ? *p + 32 : *p);
+    snprintf(k->addr, sizeof(k->addr), "%s", a);
+    return strlen(k->addr) == 12;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Feed a recorded JSONL file through the tracker and report errors for --eval devices. */
+static int replay(hub_t *h)
+{
+    FILE *f = fopen(h->replay, "rb");
+    if (!f) {
+        fprintf(stderr, "can't open %s\n", h->replay);
+        return 1;
+    }
+    static char line[1 << 20];
+    static double errs[TRK_MAX_ANCHORS][20000];
+    int n_err[TRK_MAX_ANCHORS] = { 0 };
+    double t0 = -1, next_update = 0;
+    long lines = 0;
+    while (fgets(line, sizeof(line), f)) {
+        cJSON *o = cJSON_Parse(line);
+        if (!o) continue;
+        const cJSON *jt = cJSON_GetObjectItemCaseSensitive(o, "t");
+        const cJSON *tp = cJSON_GetObjectItemCaseSensitive(o, "topic");
+        const cJSON *pl = cJSON_GetObjectItemCaseSensitive(o, "payload");
+        if (cJSON_IsNumber(jt) && cJSON_IsString(tp) && pl) {
+            double t = jt->valuedouble / 1000.0;
+            if (t0 < 0) t0 = next_update = t;
+            if (h->duration > 0 && t - t0 > h->duration) {
+                cJSON_Delete(o);
+                break;
+            }
+            while (t >= next_update) {
+                trk_update(&h->trk, next_update);
+                if (next_update - t0 > 300) { /* let the fit settle */
+                    for (int e = 0; e < h->n_evals; e++) {
+                        const trk_device_t *d = trk_find_device(&h->trk, h->evals[e].addr);
+                        if (d && d->has_pos && n_err[e] < 20000) {
+                            errs[e][n_err[e]++] = hypot(d->pos[0] - h->evals[e].pos[0], d->pos[1] - h->evals[e].pos[1]);
+                        }
+                    }
+                }
+                next_update += 1.0;
+            }
+            char *txt = cJSON_PrintUnformatted(pl);
+            if (txt) {
+                trk_on_message(&h->trk, h->prefix, "+", tp->valuestring, (const uint8_t *)txt, strlen(txt), t);
+                cJSON_free(txt);
+            }
+            lines++;
+        }
+        cJSON_Delete(o);
+    }
+    fclose(f);
+    const trk_model_t *m = &h->trk.model;
+    printf("replayed %ld messages, %.0f s\n", lines, next_update - t0);
+    printf("model: %s, %d samples, %d anchors, n=%.2f, rms %.2f dB\n", m->fit, m->samples, m->anchors, m->n, m->rmse);
+    for (int k = 0; k < h->trk.n_mats; k++) {
+        if (h->trk.mats[k].uses) printf("  %-14s %5.1f dB (+/-%.1f, %d uses)\n", h->trk.mats[k].name, h->trk.mats[k].value, h->trk.mats[k].sd, h->trk.mats[k].uses);
+    }
+    for (int e = 0; e < h->n_evals; e++) {
+        int n = n_err[e];
+        if (!n) {
+            printf("eval %s: no position\n", h->evals[e].addr);
+            continue;
+        }
+        qsort(errs[e], (size_t)n, sizeof(double), cmp_double);
+        double s = 0;
+        for (int i = 0; i < n; i++) s += errs[e][i];
+        printf("eval %s: median %.2f m, mean %.2f m, p90 %.2f m (%d samples)\n", h->evals[e].addr, errs[e][n / 2], s / n,
+               errs[e][n * 9 / 10], n);
+    }
+    return 0;
 }
 
 static void on_msg(void *user, const char *topic, const uint8_t *payload, size_t len)
@@ -119,6 +217,17 @@ int main(int argc, char **argv)
         else if (ARG("--system")) h.system = v;
         else if (ARG("--record")) h.record = v;
         else if (ARG("--sensors")) h.sensors = v;
+        else if (ARG("--replay")) h.replay = v;
+        else if (ARG("--duration")) h.duration = atof(v);
+        else if (ARG("--anchor") || ARG("--eval")) {
+            bool anchor = strcmp(a, "--anchor") == 0;
+            known_t *k = anchor ? &h.anchors[h.n_anchors] : &h.evals[h.n_evals];
+            if ((anchor ? h.n_anchors : h.n_evals) >= TRK_MAX_ANCHORS || !parse_known(v, k)) {
+                usage();
+                return 2;
+            }
+            if (anchor) h.n_anchors++; else h.n_evals++;
+        }
         else if (ARG("--floorplan")) h.floorplan = v;
         else if (ARG("--interval")) h.interval_ms = atoi(v);
         else if (ARG("--default-p0")) h.trk.params.default_p0 = atof(v);
@@ -129,7 +238,7 @@ int main(int argc, char **argv)
         }
 #undef ARG
     }
-    if (!h.broker || !h.system || strcmp(h.system, "+") == 0 || h.interval_ms < 100) {
+    if (!h.replay && (!h.broker || !h.system || strcmp(h.system, "+") == 0 || h.interval_ms < 100)) {
         usage();
         return 2;
     }
@@ -159,6 +268,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "floorplan: %d walls, %d objects", fp.n_walls, fp.n_objects);
         fputc(10, stderr);
     }
+    if (h.n_anchors) {
+        trk_anchor_t an[TRK_MAX_ANCHORS];
+        for (int i = 0; i < h.n_anchors; i++) {
+            snprintf(an[i].addr, sizeof(an[i].addr), "%s", h.anchors[i].addr);
+            memcpy(an[i].pos, h.anchors[i].pos, sizeof(an[i].pos));
+        }
+        trk_set_anchors(&h.trk, an, h.n_anchors);
+    }
+    if (h.replay) return replay(&h);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 

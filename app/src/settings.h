@@ -10,6 +10,7 @@ typedef struct {
     char   label[32];
     bool   has_pos;
     double pos[3];
+    bool   anchor;     /* fixed: use it to fit the propagation model */
     int    identity;   /* runtime: tracker identity, to follow address changes */
 } tracked_t;
 

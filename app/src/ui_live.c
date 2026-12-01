@@ -265,6 +265,16 @@ void live_tick(live_t *l, double now)
     }
     if (now >= l->next_update) {
         l->next_update = now + 1.0;
+        trk_anchor_t an[TRK_MAX_ANCHORS];
+        int na = 0;
+        for (int i = 0; i < l->set->n_tracked && na < TRK_MAX_ANCHORS; i++) {
+            const tracked_t *tr = &l->set->tracked[i];
+            if (!tr->has_pos || !tr->anchor) continue;
+            snprintf(an[na].addr, sizeof(an[na].addr), "%s", tr->addr);
+            memcpy(an[na].pos, tr->pos, sizeof(an[na].pos));
+            na++;
+        }
+        trk_set_anchors(&l->trk, an, na);
         trk_update(&l->trk, now);
         bool changed = false;
         for (int i = 0; i < l->set->n_tracked; i++) {
@@ -586,7 +596,8 @@ static void draw_tracked_panel(live_t *l)
             int n = snprintf(line, sizeof(line), "  %d nodes", d->used);
             if (d->has_pos && tr->has_pos) {
                 double e = hypot(d->pos[0] - tr->pos[0], d->pos[1] - tr->pos[1]);
-                snprintf(line + n, sizeof(line) - n, ", error %.1f m (+/-%.1f)", e, d->err);
+                snprintf(line + n, sizeof(line) - n, ", error %.1f m (+/-%.1f)%s", e, d->err,
+                         tr->anchor ? ", anchor" : "");
                 sum_err += e;
                 n_err++;
             } else if (d->has_pos) {
@@ -608,6 +619,7 @@ static void draw_tracked_panel(live_t *l)
                 float z = (float)tr->pos[2];
                 igSetNextItemWidth(120);
                 if (igInputFloat("height (m)", &z, 0.1f, 0.5f, "%.2f", 0)) { tr->pos[2] = z; settings_save(l->set); }
+                if (igCheckbox("anchor (never moves: use it to fit the model)", &tr->anchor)) settings_save(l->set);
             }
             igSameLine(0, -1);
             if (igSmallButton("Untrack")) {
@@ -690,7 +702,8 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         l->placing = false;
     }
     igSameLine(0, -1);
-    igTextDisabled("model %s, n=%.2f, rms %.1f dB", l->trk.model.fit, l->trk.model.n, l->trk.model.rmse);
+    igTextDisabled("model %s, n=%.2f, rms %.1f dB, %d anchor%s", l->trk.model.fit, l->trk.model.n, l->trk.model.rmse,
+                   l->trk.model.anchors, l->trk.model.anchors == 1 ? "" : "s");
 
     ImVec2_c full = igGetContentRegionAvail();
     float side = 290;

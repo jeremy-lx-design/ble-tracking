@@ -38,6 +38,7 @@ extern "C" {
 #define TRK_MAX_MAT   32
 #define TRK_MAX_CAL   256
 #define TRK_ADDR_LEN  13   /* 12 hex + NUL */
+#define TRK_MAX_ANCHORS 32
 
 typedef enum {
     TRK_KIND_OTHER = 0,
@@ -129,6 +130,7 @@ typedef struct {
     double      grx[TRK_MAX_NODES], gtx[TRK_MAX_NODES];
     double      grx_sd[TRK_MAX_NODES], gtx_sd[TRK_MAX_NODES];
     int         samples;   /* observations used in the last fit */
+    int         anchors;   /* anchors that contributed */
     double      rmse;      /* residual RMS, dB */
     const char *fit;       /* "prior" or "fitted" */
 } trk_model_t;
@@ -145,6 +147,12 @@ typedef struct {
         int    windows;           /* 0 = node did not hear it */
     } obs[TRK_MAX_NODES];
 } trk_cal_t;
+
+/* A fixed device at a known position: a free, always-on calibration source. */
+typedef struct {
+    char   addr[TRK_ADDR_LEN];
+    double pos[3];
+} trk_anchor_t;
 
 /* Positioning grid over the floorplan. */
 typedef struct {
@@ -195,6 +203,8 @@ typedef struct {
 
     trk_cal_t     cal[TRK_MAX_CAL];
     int           n_cal;
+    trk_anchor_t  anchors[TRK_MAX_ANCHORS];
+    int           n_anchors;
     int           next_identity;
 } tracker_t;
 
@@ -206,6 +216,12 @@ void trk_set_geometry(tracker_t *t, const floorplan_t *fp);
 
 /* Calibration captures used by the fit (copied). */
 void trk_set_calibration(tracker_t *t, const trk_cal_t *cal, int n);
+
+/*
+ * Fixed devices at known positions (3D). Their links are used in the model fit
+ * like calibration captures, continuously, each with its own unknown P0.
+ */
+void trk_set_anchors(tracker_t *t, const trk_anchor_t *a, int n);
 
 /* Feed messages. now is any monotonic clock in seconds. */
 void trk_on_status(tracker_t *t, const char *node_id, const char *json, double now);

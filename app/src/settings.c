@@ -80,6 +80,7 @@ void settings_load(settings_t *s)
         get(e, "addr", t->addr, sizeof(t->addr));
         get(e, "label", t->label, sizeof(t->label));
         const cJSON *p = cJSON_GetObjectItemCaseSensitive(e, "pos");
+        t->anchor = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(e, "anchor"));
         if (cJSON_GetArraySize(p) == 3) {
             t->has_pos = true;
             for (int k = 0; k < 3; k++) t->pos[k] = cJSON_GetArrayItem(p, k)->valuedouble;
@@ -111,6 +112,7 @@ void settings_save(const settings_t *s)
         if (t->has_pos) {
             cJSON *p = cJSON_AddArrayToObject(e, "pos");
             for (int k = 0; k < 3; k++) cJSON_AddItemToArray(p, cJSON_CreateNumber(t->pos[k]));
+            cJSON_AddBoolToObject(e, "anchor", t->anchor);
         }
         cJSON_AddItemToArray(tr, e);
     }
@@ -141,6 +143,7 @@ tracked_t *settings_track(settings_t *s, const char *addr)
     t = &s->tracked[s->n_tracked++];
     memset(t, 0, sizeof(*t));
     snprintf(t->addr, sizeof(t->addr), "%s", addr);
+    t->anchor = true;
     return t;
 }
 
