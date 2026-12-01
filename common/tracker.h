@@ -93,6 +93,11 @@ typedef struct {
     const char *activity;   /* "screen on", "on a call", ... or NULL */
     bool        separated;  /* Find My: away from its owner */
 
+    /* environment sensors broadcasting readings (ThermoPro, ...) */
+    bool        has_env;
+    double      temp_c;
+    int         humidity;   /* %, -1 unknown */
+
     /* identity across rotating random addresses */
     uint32_t    fp;         /* fingerprint (name / Apple traits), 0 = none */
     int         identity;   /* stable id, shared by linked addresses; 0 = not yet assigned */

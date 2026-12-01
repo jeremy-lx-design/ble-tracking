@@ -40,6 +40,7 @@ static const char *airpods_model(unsigned id)
     case 0x0e20: return "AirPods Pro";
     case 0x1420: return "AirPods Pro 2";
     case 0x2420: return "AirPods Pro 2 USB-C";
+    case 0x2720: return "AirPods Pro 3";
     case 0x0a20: return "AirPods Max";
     case 0x1f20: return "AirPods Max USB-C";
     case 0x0320: return "Powerbeats3";
@@ -67,6 +68,7 @@ static const char *nearby_activity(unsigned code)
     case 0x0b: return "recently used";
     case 0x0d: return "driving";
     case 0x0e: return "on a call";
+    case 0x0c: return "playing audio / call"; /* seen on iOS 26 for music and calls */
     default: return NULL;
     }
 }
@@ -133,6 +135,8 @@ bool apple_decode(const uint8_t *d, size_t n, apple_info_t *o)
         case T_NEARBY_INFO:
             if (len >= 2) {
                 o->activity = nearby_activity(v[0] & 0x0f);
+                /* iOS 26 mostly sends 0x8 / 0x9 codes; bit 6 tracks the screen */
+                if (!o->activity) o->activity = (v[0] & 0x40) ? "screen on" : "screen off";
                 uint8_t f[2] = { (uint8_t)(v[0] & 0xf0), v[1] }; /* status flags, wifi state */
                 fp = fnv(fp, f, 2);
             }

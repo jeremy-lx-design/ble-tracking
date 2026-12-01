@@ -27,3 +27,4 @@ firmware/sdkconfig
 firmware/dependencies.lock
 app/build/
 /build/
+data/logs/

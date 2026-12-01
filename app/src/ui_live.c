@@ -449,6 +449,23 @@ static const char *dev_label(const trk_device_t *d, char *buf, size_t cap)
     return buf;
 }
 
+static const char *dev_battery(const trk_device_t *d, char *buf, size_t cap);
+
+/* Sensor readings, then battery: "22.3°C 40%  100%". */
+static const char *dev_status(const trk_device_t *d, char *buf, size_t cap)
+{
+    char bat[64];
+    dev_battery(d, bat, sizeof(bat));
+    if (!d->has_env) {
+        snprintf(buf, cap, "%s", bat);
+    } else if (d->humidity >= 0) {
+        snprintf(buf, cap, "%.1f\xc2\xb0" "C %d%%%s%s", d->temp_c, d->humidity, bat[0] ? "  " : "", bat);
+    } else {
+        snprintf(buf, cap, "%.1f\xc2\xb0" "C%s%s", d->temp_c, bat[0] ? "  " : "", bat);
+    }
+    return buf;
+}
+
 /* "80%", "L 80% R 70% case 50%+", "low" ... or empty. */
 static const char *dev_battery(const trk_device_t *d, char *buf, size_t cap)
 {
@@ -485,6 +502,10 @@ static void device_details(const live_t *l, const trk_device_t *d)
     char bat[64];
     if (dev_battery(d, bat, sizeof(bat))[0]) igText("battery: %s", bat);
     if (d->activity) igText("activity: %s", d->activity);
+    if (d->has_env) {
+        if (d->humidity >= 0) igText("temperature %.1f \xc2\xb0" "C, humidity %d %%", d->temp_c, d->humidity);
+        else igText("temperature %.1f \xc2\xb0" "C", d->temp_c);
+    }
     if (d->separated) igTextColored(COL_WARN, "Find My: away from its owner");
     if (d->aliases) igTextDisabled("identity #%d, followed across %d address change%s", d->identity, d->aliases,
                                    d->aliases > 1 ? "s" : "");
@@ -634,7 +655,7 @@ static void draw_device_list(live_t *l)
         const trk_device_t *d = trk_find_device(&l->trk, rows[i]);
         if (!d) continue;
         char bat[64], item[128];
-        dev_battery(d, bat, sizeof(bat));
+        dev_status(d, bat, sizeof(bat));
         snprintf(item, sizeof(item), "%s%s%s##%s", rows[i] + 13, bat[0] ? "  " : "", bat, rows[i]);
         bool sel = strcmp(l->sel, rows[i]) == 0;
         if (igSelectable_Bool(item, sel, 0, V2(0, 0))) snprintf(l->sel, sizeof(l->sel), "%s", sel ? "" : rows[i]);
@@ -798,7 +819,7 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         if (selected) ImDrawList_AddCircle(dl, c, 9, RGBA(255, 255, 255, 255), 0, 2, 0);
         bool named = d->name[0] || d->model[0];
         char bat[64];
-        dev_battery(d, bat, sizeof(bat));
+        dev_status(d, bat, sizeof(bat));
         if (!tr && !is_node && (l->map_labels == 2 || (l->map_labels == 1 && named))) {
             char lab[48];
             dev_label(d, lab, sizeof(lab));
@@ -988,7 +1009,7 @@ void live_draw_devices(live_t *l)
             if (d->kind == TRK_KIND_NODE) igText("bletrack node");
             else if (d->model[0]) {
                 char bat[64];
-                dev_battery(d, bat, sizeof(bat));
+                dev_status(d, bat, sizeof(bat));
                 igText("%s%s%s", d->model, bat[0] ? ", " : "", bat);
             } else igText("%s", d->kind == TRK_KIND_IBEACON ? "iBeacon" : co ? co : "-");
             igTableNextColumn();

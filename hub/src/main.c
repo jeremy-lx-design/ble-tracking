@@ -63,10 +63,10 @@ static void sleep_ms(int ms)
 }
 
 typedef struct {
-    const char *broker, *user, *pass, *prefix, *system, *record, *floorplan;
+    const char *broker, *user, *pass, *prefix, *system, *record, *floorplan, *sensors;
     int         interval_ms;
     tracker_t   trk;
-    FILE       *rec;
+    FILE       *rec, *sens;
     long        messages;
 } hub_t;
 
@@ -78,6 +78,7 @@ static void usage(void)
             "  --prefix P               topic prefix (default bletrack)\n"
             "  --interval MS            state publish period (default 1000)\n"
             "  --record FILE            append every node message to FILE (JSONL)\n"
+            "  --sensors FILE           append sensor readings (temperature, ...) to FILE every minute (CSV)\n"
             "  --floorplan FILE         floorplan.json or .scene.json (walls / objects in the model)\n"
             "  --default-p0 DBM         RSSI at 1 m for unknown devices (default -59)\n"
             "  --device-z M             assumed device height (default 1.0)\n");
@@ -117,6 +118,7 @@ int main(int argc, char **argv)
         else if (ARG("--prefix")) h.prefix = v;
         else if (ARG("--system")) h.system = v;
         else if (ARG("--record")) h.record = v;
+        else if (ARG("--sensors")) h.sensors = v;
         else if (ARG("--floorplan")) h.floorplan = v;
         else if (ARG("--interval")) h.interval_ms = atoi(v);
         else if (ARG("--default-p0")) h.trk.params.default_p0 = atof(v);
@@ -137,6 +139,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "can't open %s\n", h.record);
             return 1;
         }
+    }
+    if (h.sensors) {
+        h.sens = fopen(h.sensors, "ab");
+        if (!h.sens) {
+            fprintf(stderr, "can't open %s\n", h.sensors);
+            return 1;
+        }
+        if (ftell(h.sens) == 0) fputs("time,address,name,model,temp_c,humidity,battery\n", h.sens);
     }
     static floorplan_t fp;
     if (h.floorplan) {
@@ -160,7 +170,7 @@ int main(int argc, char **argv)
 
     mqtt_t *m = mqtt_new();
     int backoff = 1;
-    double next_pub = 0;
+    double next_pub = 0, next_sens = 0;
     while (!s_stop) {
         if (!mqtt_connected(m)) {
             mqtt_opts_t o = { 0 };
@@ -203,6 +213,22 @@ int main(int argc, char **argv)
                 cJSON_free(txt);
             }
         }
+        if (h.sens && now >= next_sens) {
+            next_sens = now + 60;
+            time_t tt = time(NULL);
+            char ts[32];
+            strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", localtime(&tt));
+            for (int i = 0; i < h.trk.n_devs; i++) {
+                const trk_device_t *d = &h.trk.devs[i];
+                if (!d->has_env || now - d->last_seen > 120) continue;
+                fprintf(h.sens, "%s,%s,\"%s\",\"%s\",%.1f,", ts, d->addr, d->name, d->model, d->temp_c);
+                if (d->humidity >= 0) fprintf(h.sens, "%d", d->humidity);
+                fputc(',', h.sens);
+                if (d->batt_pct >= 0) fprintf(h.sens, "%d", d->batt_pct);
+                fputc('\n', h.sens);
+            }
+            fflush(h.sens);
+        }
     }
 
     if (mqtt_connected(m)) {
@@ -211,6 +237,7 @@ int main(int argc, char **argv)
     }
     mqtt_free(m);
     if (h.rec) fclose(h.rec);
+    if (h.sens) fclose(h.sens);
     trk_free(&h.trk);
     fprintf(stderr, "stopped (%ld messages)\n", h.messages);
     return 0;

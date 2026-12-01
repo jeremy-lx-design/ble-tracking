@@ -199,6 +199,7 @@ static trk_device_t *get_device(tracker_t *t, const char *addr)
     d->company = -1;
     d->p0 = (int)t->params.default_p0;
     d->batt_pct = d->batt_level = d->batt_left = d->batt_right = d->batt_case = -1;
+    d->humidity = -1;
     d->node = trk_find_node(t, addr);
     if (d->node >= 0) d->kind = TRK_KIND_NODE;
     return d;
@@ -224,6 +225,8 @@ static void parse_adv(trk_device_t *d, const char *hex)
         if (hi < 0 || lo < 0) return;
         adv[n++] = (uint8_t)(hi << 4 | lo);
     }
+    const uint8_t *mfr = NULL;
+    size_t mfr_len = 0;
     for (size_t i = 0; i + 1 < n;) {
         size_t len = adv[i];
         if (len == 0 || i + 1 + len > n) break;
@@ -235,6 +238,8 @@ static void parse_adv(trk_device_t *d, const char *hex)
             memcpy(d->name, v, c);
             d->name[c] = '\0';
         } else if (type == 0xff && vl >= 2) {
+            mfr = v;
+            mfr_len = vl;
             d->company = v[0] | v[1] << 8;
             if (d->company == 0x004c && vl >= 25 && v[2] == 0x02 && v[3] == 0x15) {
                 d->kind = TRK_KIND_IBEACON;
@@ -264,6 +269,19 @@ static void parse_adv(trk_device_t *d, const char *hex)
             d->p0_known = true;
         }
         i += 1 + len;
+    }
+    /*
+     * ThermoPro TP3xx hygrometers: no real company id, the first two bytes are
+     * part of the reading. int16 LE at [1..2] = 0.1 C, [3] = %RH, [4] & 3 = battery.
+     */
+    if (mfr && mfr_len >= 6 && strncmp(d->name, "TP3", 3) == 0 &&
+        !(mfr[1] == 0xff && mfr[2] == 0xff && mfr[3] == 0xff)) {
+        d->company = -1;
+        d->has_env = true;
+        d->temp_c = (int16_t)(mfr[1] | mfr[2] << 8) / 10.0;
+        d->humidity = mfr[3];
+        d->batt_pct = (mfr[4] & 3) * 50;
+        snprintf(d->model, sizeof(d->model), "ThermoPro hygrometer");
     }
     /* a device that names itself keeps the name across address changes */
     if (d->name[0] && d->company != 0x004c) {
@@ -1138,6 +1156,10 @@ cJSON *trk_state_json(const tracker_t *t, double now)
         if (d->batt_pct >= 0) cJSON_AddNumberToObject(e, "battery", d->batt_pct);
         else if (d->batt_level >= 0) cJSON_AddStringToObject(e, "battery", apple_batt_level_name(d->batt_level));
         if (d->activity) cJSON_AddStringToObject(e, "activity", d->activity);
+        if (d->has_env) {
+            cJSON_AddNumberToObject(e, "temp", d->temp_c);
+            if (d->humidity >= 0) cJSON_AddNumberToObject(e, "rh", d->humidity);
+        }
         if (d->name[0]) cJSON_AddStringToObject(e, "name", d->name);
         if (d->company >= 0) cJSON_AddNumberToObject(e, "company", d->company);
         cJSON_AddStringToObject(e, "kind", d->kind == TRK_KIND_NODE ? "node" : d->kind == TRK_KIND_IBEACON ? "ibeacon" : "other");
