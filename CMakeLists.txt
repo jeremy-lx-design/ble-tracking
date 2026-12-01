@@ -26,7 +26,8 @@ target_include_directories(cjson PUBLIC ${cjson_SOURCE_DIR})
 add_library(bletrack_common STATIC
     common/mqtt.c
     common/tracker.c
-    common/floorplan.c)
+    common/floorplan.c
+    common/apple.c)
 target_include_directories(bletrack_common PUBLIC common proto)
 target_link_libraries(bletrack_common PUBLIC cjson)
 if(WIN32)

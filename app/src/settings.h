@@ -10,6 +10,7 @@ typedef struct {
     char   label[32];
     bool   has_pos;
     double pos[3];
+    int    identity;   /* runtime: tracker identity, to follow address changes */
 } tracked_t;
 
 /* App preferences, stored as app.json next to system.json. */

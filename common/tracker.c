@@ -1,5 +1,7 @@
 #include "tracker.h"
 
+#include "apple.h"
+
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -196,6 +198,7 @@ static trk_device_t *get_device(tracker_t *t, const char *addr)
     snprintf(d->addr, sizeof(d->addr), "%s", addr);
     d->company = -1;
     d->p0 = (int)t->params.default_p0;
+    d->batt_pct = d->batt_level = d->batt_left = d->batt_right = d->batt_case = -1;
     d->node = trk_find_node(t, addr);
     if (d->node >= 0) d->kind = TRK_KIND_NODE;
     return d;
@@ -237,6 +240,20 @@ static void parse_adv(trk_device_t *d, const char *hex)
                 d->kind = TRK_KIND_IBEACON;
                 d->p0 = (int8_t)v[24];
                 d->p0_known = true;
+            } else if (d->company == 0x004c) {
+                apple_info_t ai;
+                if (apple_decode(v + 2, vl - 2, &ai)) {
+                    snprintf(d->model, sizeof(d->model), "%s", ai.model);
+                    d->batt_pct = ai.batt_pct;
+                    d->batt_level = ai.batt_level;
+                    d->batt_left = ai.batt_left;
+                    d->batt_right = ai.batt_right;
+                    d->batt_case = ai.batt_case;
+                    d->case_charging = ai.case_charging;
+                    d->activity = ai.activity;
+                    d->separated = ai.separated;
+                    d->fp = ai.fingerprint;
+                }
             } else if (d->company == 0xffff && vl >= 8 && v[2] == 'B' && v[3] == 'T') {
                 d->kind = TRK_KIND_NODE;
                 d->p0 = (int8_t)v[6];
@@ -247,6 +264,15 @@ static void parse_adv(trk_device_t *d, const char *hex)
             d->p0_known = true;
         }
         i += 1 + len;
+    }
+    /* a device that names itself keeps the name across address changes */
+    if (d->name[0] && d->company != 0x004c) {
+        uint32_t h = 2166136261u;
+        for (const char *p = d->name; *p; p++) {
+            h ^= (uint8_t)*p;
+            h *= 16777619u;
+        }
+        d->fp = h ? h : 1;
     }
 }
 
@@ -318,6 +344,7 @@ void trk_on_report(tracker_t *t, const char *node_id, const char *json, double n
         const cJSON *cnt = cJSON_GetObjectItemCaseSensitive(e, "n");
         if (!cJSON_IsString(a) || strlen(a->valuestring) != 12 || !cJSON_IsNumber(r)) continue;
         trk_device_t *d = get_device(t, a->valuestring);
+        if (d->first_seen == 0) d->first_seen = now;
         const cJSON *at = cJSON_GetObjectItemCaseSensitive(e, "at");
         if (cJSON_IsNumber(at)) d->addr_type = at->valueint;
         const cJSON *adv = cJSON_GetObjectItemCaseSensitive(e, "adv");
@@ -897,6 +924,7 @@ static void update_device(tracker_t *t, trk_device_t *d, double now, float *ll)
     }
     d->used = heard;
     d->missing = missing;
+    if (heard >= 3) d->last_full = now;
     if (!heard) return;
 
     const trk_grid_t *g = &t->grid;
@@ -951,6 +979,69 @@ bool trk_locate(tracker_t *t, const trk_cal_t *cal, double p0, double p0_sd, dou
     return true;
 }
 
+/* Mean |RSSI difference| over nodes that heard both (99 if none in common). */
+static double rssi_distance(const tracker_t *t, const trk_device_t *a, const trk_device_t *b)
+{
+    double s = 0;
+    int n = 0;
+    for (int k = 0; k < t->n_nodes; k++) {
+        if (a->links[k].used && b->links[k].used) {
+            s += fabs(a->links[k].ema - b->links[k].ema);
+            n++;
+        }
+    }
+    return n ? s / n : 99;
+}
+
+/*
+ * Random addresses rotate (phones every ~15 min, Find My devices too). When a
+ * new address shows up with the same fingerprint as one that just went quiet,
+ * and a similar signal pattern at the nodes, it's the same device: it takes
+ * over the identity and the position history.
+ */
+static void link_identities(tracker_t *t, double now)
+{
+    for (int i = 0; i < t->n_devs; i++) {
+        trk_device_t *d = &t->devs[i];
+        if (d->identity) continue;
+        if (now - d->first_seen < 3) continue; /* let the advertisement be parsed */
+        if (d->node < 0 && d->addr_type == 1 && d->fp) {
+            trk_device_t *best = NULL;
+            double best_score = 1e9;
+            for (int j = 0; j < t->n_devs; j++) {
+                trk_device_t *o = &t->devs[j];
+                if (o == d || !o->identity || o->merged || o->fp != d->fp || o->addr_type != 1) continue;
+                double gap = d->first_seen - o->last_seen;
+                if (gap < -3 || gap > 240) continue;       /* old one stopped around when new one started */
+                if (now - o->last_seen < 3) continue;        /* and is really gone */
+                double sim = rssi_distance(t, o, d);
+                if (sim > 10) continue;
+                double score = sim + fabs(gap) / 30;
+                if (score < best_score) {
+                    best_score = score;
+                    best = o;
+                }
+            }
+            if (best) {
+                d->identity = best->identity;
+                d->aliases = best->aliases + 1;
+                if (!d->post && best->post) {
+                    d->post = best->post;
+                    best->post = NULL;
+                    d->post_t = best->post_t;
+                    d->has_pos = best->has_pos;
+                    memcpy(d->pos, best->pos, sizeof(d->pos));
+                    d->err = best->err;
+                }
+                best->merged = true;
+                best->has_pos = false;
+                continue;
+            }
+        }
+        d->identity = ++t->next_identity;
+    }
+}
+
 void trk_update(tracker_t *t, double now)
 {
     /* forget stale devices (keep node beacons) */
@@ -985,9 +1076,12 @@ void trk_update(tracker_t *t, double now)
         for (int i = 0; i < t->n_nodes; i++) if (t->tables_ok[i]) build_pred(t, i);
     }
 
+    link_identities(t, now);
     int nc = t->grid.nx * t->grid.ny;
     float *ll = malloc(sizeof(float) * (size_t)(nc ? nc : 1));
-    for (int i = 0; i < t->n_devs; i++) update_device(t, &t->devs[i], now, ll);
+    for (int i = 0; i < t->n_devs; i++) {
+        if (!t->devs[i].merged) update_device(t, &t->devs[i], now, ll);
+    }
     free(ll);
 }
 
@@ -1036,9 +1130,14 @@ cJSON *trk_state_json(const tracker_t *t, double now)
     cJSON *devs = cJSON_AddArrayToObject(o, "devices");
     for (int i = 0; i < t->n_devs; i++) {
         const trk_device_t *d = &t->devs[i];
-        if (now - d->last_seen > t->params.device_timeout) continue;
+        if (now - d->last_seen > t->params.device_timeout || d->merged) continue;
         cJSON *e = cJSON_CreateObject();
         cJSON_AddStringToObject(e, "a", d->addr);
+        cJSON_AddNumberToObject(e, "id", d->identity);
+        if (d->model[0]) cJSON_AddStringToObject(e, "model", d->model);
+        if (d->batt_pct >= 0) cJSON_AddNumberToObject(e, "battery", d->batt_pct);
+        else if (d->batt_level >= 0) cJSON_AddStringToObject(e, "battery", apple_batt_level_name(d->batt_level));
+        if (d->activity) cJSON_AddStringToObject(e, "activity", d->activity);
         if (d->name[0]) cJSON_AddStringToObject(e, "name", d->name);
         if (d->company >= 0) cJSON_AddNumberToObject(e, "company", d->company);
         cJSON_AddStringToObject(e, "kind", d->kind == TRK_KIND_NODE ? "node" : d->kind == TRK_KIND_IBEACON ? "ibeacon" : "other");

@@ -81,7 +81,23 @@ typedef struct {
     bool        p0_known;  /* from the advertisement rather than the default */
     int         node;      /* index into nodes if this is a node, else -1 */
     trk_link_t  links[TRK_MAX_NODES];
+    double      first_seen;
     double      last_seen;
+
+    /* decoded from the advertisement (Apple Continuity / Find My) */
+    char        model[32];  /* "AirTag", "AirPods Pro 2", ...; empty if unknown */
+    int         batt_pct;   /* -1 unknown */
+    int         batt_level; /* Find My level 0 full .. 3 critical, -1 */
+    int         batt_left, batt_right, batt_case;
+    bool        case_charging;
+    const char *activity;   /* "screen on", "on a call", ... or NULL */
+    bool        separated;  /* Find My: away from its owner */
+
+    /* identity across rotating random addresses */
+    uint32_t    fp;         /* fingerprint (name / Apple traits), 0 = none */
+    int         identity;   /* stable id, shared by linked addresses; 0 = not yet assigned */
+    int         aliases;    /* earlier addresses linked into this one */
+    bool        merged;     /* superseded by a newer address of the same identity */
 
     /* position filter */
     float      *post;      /* posterior over the grid (NULL until first update) */
@@ -90,6 +106,7 @@ typedef struct {
     double      pos[2];    /* posterior mean */
     double      err;       /* 1-sigma radius, m */
     int         used;      /* nodes that heard it in the last update */
+    double      last_full; /* last time it was heard by 3+ nodes */
     int         missing;   /* online nodes that did not */
 } trk_device_t;
 
@@ -173,6 +190,7 @@ typedef struct {
 
     trk_cal_t     cal[TRK_MAX_CAL];
     int           n_cal;
+    int           next_identity;
 } tracker_t;
 
 void trk_init(tracker_t *t);

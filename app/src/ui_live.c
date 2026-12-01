@@ -13,6 +13,7 @@
 #include "floorplan.h"
 #include "mqtt.h"
 #include "remote.h"
+#include "apple.h"
 
 #define V2(x, y)        ((ImVec2_c){ (float)(x), (float)(y) })
 #define V4(r, g, b, a)  ((ImVec4_c){ (float)(r), (float)(g), (float)(b), (float)(a) })
@@ -265,6 +266,26 @@ void live_tick(live_t *l, double now)
     if (now >= l->next_update) {
         l->next_update = now + 1.0;
         trk_update(&l->trk, now);
+        bool changed = false;
+        for (int i = 0; i < l->set->n_tracked; i++) {
+            tracked_t *tr = &l->set->tracked[i];
+            const trk_device_t *d = trk_find_device(&l->trk, tr->addr);
+            if (d && !d->merged) {
+                tr->identity = d->identity;
+                continue;
+            }
+            if (!tr->identity) continue;
+            for (int k = 0; k < l->trk.n_devs; k++) {
+                const trk_device_t *n = &l->trk.devs[k];
+                if (n->identity == tr->identity && !n->merged && strcmp(n->addr, tr->addr) != 0) {
+                    if (strcmp(l->sel, tr->addr) == 0) snprintf(l->sel, sizeof(l->sel), "%s", n->addr);
+                    snprintf(tr->addr, sizeof(tr->addr), "%s", n->addr);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) settings_save(l->set);
     }
 }
 
@@ -419,6 +440,8 @@ static const char *dev_label(const trk_device_t *d, char *buf, size_t cap)
 {
     if (d->name[0]) {
         snprintf(buf, cap, "%s", d->name);
+    } else if (d->model[0]) {
+        snprintf(buf, cap, "%s", d->model);
     } else {
         const char *co = trk_company_name(d->company);
         snprintf(buf, cap, "%s %.4s..", co ? co : "?", d->addr);
@@ -426,12 +449,45 @@ static const char *dev_label(const trk_device_t *d, char *buf, size_t cap)
     return buf;
 }
 
+/* "80%", "L 80% R 70% case 50%+", "low" ... or empty. */
+static const char *dev_battery(const trk_device_t *d, char *buf, size_t cap)
+{
+    buf[0] = '\0';
+    if (d->batt_left >= 0 || d->batt_right >= 0 || d->batt_case >= 0) {
+        size_t n = 0;
+        if (d->batt_left >= 0) n += snprintf(buf + n, cap - n, "L %d%% ", d->batt_left);
+        if (d->batt_right >= 0 && n < cap) n += snprintf(buf + n, cap - n, "R %d%% ", d->batt_right);
+        if (d->batt_case >= 0 && n < cap) snprintf(buf + n, cap - n, "case %d%%%s", d->batt_case, d->case_charging ? "+" : "");
+    } else if (d->batt_pct >= 0) {
+        snprintf(buf, cap, "%d%%", d->batt_pct);
+    } else if (d->batt_level >= 0) {
+        snprintf(buf, cap, "battery %s", apple_batt_level_name(d->batt_level));
+    }
+    return buf;
+}
+
+static void device_details(const live_t *l, const trk_device_t *d);
+
 static void device_tooltip(const live_t *l, const trk_device_t *d)
 {
-    char lab[64];
     igBeginTooltip();
+    device_details(l, d);
+    igEndTooltip();
+}
+
+/* Everything we know about a device (tooltip and the pinned side panel). */
+static void device_details(const live_t *l, const trk_device_t *d)
+{
+    char lab[64];
     igText("%s", dev_label(d, lab, sizeof(lab)));
     igTextDisabled("%s (%s)", d->addr, d->addr_type ? "random" : "public");
+    if (d->model[0] && d->name[0]) igText("%s", d->model);
+    char bat[64];
+    if (dev_battery(d, bat, sizeof(bat))[0]) igText("battery: %s", bat);
+    if (d->activity) igText("activity: %s", d->activity);
+    if (d->separated) igTextColored(COL_WARN, "Find My: away from its owner");
+    if (d->aliases) igTextDisabled("identity #%d, followed across %d address change%s", d->identity, d->aliases,
+                                   d->aliases > 1 ? "s" : "");
     if (d->has_pos) igText("pos %.2f, %.2f  +/- %.2f m", d->pos[0], d->pos[1], d->err);
     igText("heard by %d node%s, not heard by %d", d->used, d->used == 1 ? "" : "s", d->missing);
     if (d->p0_known) igText("advertised RSSI at 1 m: %d dBm", d->p0);
@@ -442,7 +498,6 @@ static void device_tooltip(const live_t *l, const trk_device_t *d)
             igText("  %-20s %6.1f dBm", nm, ln->ema);
         }
     }
-    igEndTooltip();
 }
 
 static int fresh_nodes(const live_t *l, const trk_device_t *d)
@@ -460,7 +515,7 @@ static bool show_device(const live_t *l, const trk_device_t *d, const tracked_t 
     if (d->node >= 0) return l->show_nodes_est;
     switch (l->map_filter) {
     case 0: return tr != NULL;
-    case 1: return tr != NULL || d->used >= 3;
+    case 1: return tr != NULL || (d->last_full > 0 && l->now - d->last_full < 15); /* no blinking */
     default: return true;
     }
 }
@@ -547,6 +602,43 @@ static void draw_tracked_panel(live_t *l)
     if (n_err) {
         igSpacing();
         igText("Mean error: %.2f m over %d device%s", sum_err / n_err, n_err, n_err > 1 ? "s" : "");
+    }
+}
+
+static int cmp_label(const void *a, const void *b)
+{
+    return strcmp(((const char(*)[64])a)[0] + 13, ((const char(*)[64])b)[0] + 13);
+}
+
+/* Devices currently shown on the map (same filter), sorted by name. */
+static void draw_device_list(live_t *l)
+{
+    igSeparatorText("On the map");
+    /* rows: addr (13) + label */
+    static char rows[512][64];
+    int n = 0;
+    for (int i = 0; i < l->trk.n_devs && n < 512; i++) {
+        const trk_device_t *d = &l->trk.devs[i];
+        const tracked_t *tr = settings_tracked(l->set, d->addr);
+        if (d->merged || !d->has_pos || d->node >= 0 || !show_device(l, d, tr)) continue;
+        char lab[48];
+        if (tr && tr->label[0]) snprintf(lab, sizeof(lab), "%s", tr->label);
+        else dev_label(d, lab, sizeof(lab));
+        snprintf(rows[n], 13, "%s", d->addr);
+        snprintf(rows[n] + 13, 64 - 13, "%s", lab);
+        n++;
+    }
+    qsort(rows, (size_t)n, sizeof(rows[0]), cmp_label);
+    igTextDisabled("%d device%s", n, n == 1 ? "" : "s");
+    for (int i = 0; i < n; i++) {
+        const trk_device_t *d = trk_find_device(&l->trk, rows[i]);
+        if (!d) continue;
+        char bat[64], item[128];
+        dev_battery(d, bat, sizeof(bat));
+        snprintf(item, sizeof(item), "%s%s%s##%s", rows[i] + 13, bat[0] ? "  " : "", bat, rows[i]);
+        bool sel = strcmp(l->sel, rows[i]) == 0;
+        if (igSelectable_Bool(item, sel, 0, V2(0, 0))) snprintf(l->sel, sizeof(l->sel), "%s", sel ? "" : rows[i]);
+        if (igIsItemHovered(0)) device_tooltip(l, d);
     }
 }
 
@@ -693,7 +785,7 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
     for (int i = 0; i < l->trk.n_devs; i++) {
         const trk_device_t *d = &l->trk.devs[i];
         const tracked_t *tr = settings_tracked(l->set, d->addr);
-        if (!d->has_pos || !show_device(l, d, tr)) continue;
+        if (d->merged || !d->has_pos || !show_device(l, d, tr)) continue;
         bool is_node = d->node >= 0;
         ImVec2_c c = w2s(&v, d->pos[0], d->pos[1]);
         ImU32 col = is_node ? RGBA(120, 220, 140, 255) : tr ? RGBA(255, 210, 70, 255) : RGBA(90, 170, 250, 255);
@@ -704,12 +796,17 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         if (is_node) ImDrawList_AddCircle(dl, c, 5, col, 0, 2, 0);
         else ImDrawList_AddCircleFilled(dl, c, tr ? 6.0f : 4.0f, col, 0);
         if (selected) ImDrawList_AddCircle(dl, c, 9, RGBA(255, 255, 255, 255), 0, 2, 0);
-        if (!tr && !is_node && (l->map_labels == 2 || (l->map_labels == 1 && d->name[0]))) {
+        bool named = d->name[0] || d->model[0];
+        char bat[64];
+        dev_battery(d, bat, sizeof(bat));
+        if (!tr && !is_node && (l->map_labels == 2 || (l->map_labels == 1 && named))) {
             char lab[48];
             dev_label(d, lab, sizeof(lab));
-            ImDrawList_AddText_Vec2(dl, V2(c.x + 7, c.y - 7), d->name[0] ? RGBA(200, 220, 255, 230) : RGBA(150, 160, 180, 170),
+            ImDrawList_AddText_Vec2(dl, V2(c.x + 7, c.y - 7), named ? RGBA(200, 220, 255, 230) : RGBA(150, 160, 180, 170),
                                     lab, NULL);
+            if (bat[0]) ImDrawList_AddText_Vec2(dl, V2(c.x + 7, c.y + 6), RGBA(140, 230, 140, 220), bat, NULL);
         }
+        if (tr && bat[0]) ImDrawList_AddText_Vec2(dl, V2(c.x + 8, c.y + 6), RGBA(140, 230, 140, 230), bat, NULL);
         if (tr) {
             const char *name = tr->label[0] ? tr->label : tr->addr;
             ImDrawList_AddText_Vec2(dl, V2(c.x + 8, c.y - 7), RGBA(255, 220, 120, 255), name, NULL);
@@ -764,11 +861,13 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         igSameLine(0, 8);
         if (igBeginChild_Str("mapside", V2(0, 0), ImGuiChildFlags_Borders, 0)) {
             draw_tracked_panel(l);
-            if (seld && !settings_tracked(l->set, seld->addr)) {
-                char lab[64];
+            if (seld) {
                 igSeparatorText("Selected");
-                igText("%s", dev_label(seld, lab, sizeof(lab)));
-                igTextDisabled("%s, %d nodes", seld->addr, seld->used);
+                device_details(l, seld);
+                if (igSmallButton("Deselect")) l->sel[0] = '\0';
+            }
+            if (seld && !settings_tracked(l->set, seld->addr)) {
+                igSameLine(0, -1);
                 if (igSmallButton("Track this device")) {
                     tracked_t *tr = settings_track(l->set, seld->addr);
                     if (tr) {
@@ -777,8 +876,9 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
                     }
                 }
             }
+            draw_device_list(l);
             igSpacing();
-            igTextDisabled("Click a device to see where it could be (orange = more likely).");
+            igTextDisabled("Click a device (here or on the map) to pin its details and see where it could be (orange = more likely).");
         }
         igEndChild();
     }
@@ -829,6 +929,7 @@ void live_draw_devices(live_t *l)
         int cnt;
         double br = best_rssi(l, d, &cnt);
         bool tracked = settings_tracked(l->set, d->addr) != NULL;
+        if (d->merged) continue;
         if (!tracked && (cnt == 0 || br < l->min_rssi)) continue;
         if (l->only_pos && !d->has_pos) continue;
         if (l->filter[0]) {
@@ -884,7 +985,12 @@ void live_draw_devices(live_t *l)
             igTextDisabled("%s%s", d->addr, d->addr_type ? " r" : "");
             igTableNextColumn();
             const char *co = trk_company_name(d->company);
-            igText("%s", d->kind == TRK_KIND_NODE ? "bletrack node" : d->kind == TRK_KIND_IBEACON ? "iBeacon" : co ? co : "-");
+            if (d->kind == TRK_KIND_NODE) igText("bletrack node");
+            else if (d->model[0]) {
+                char bat[64];
+                dev_battery(d, bat, sizeof(bat));
+                igText("%s%s%s", d->model, bat[0] ? ", " : "", bat);
+            } else igText("%s", d->kind == TRK_KIND_IBEACON ? "iBeacon" : co ? co : "-");
             igTableNextColumn();
             igText("%d", cnt);
             igTableNextColumn();
