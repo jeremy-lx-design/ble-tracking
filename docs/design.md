@@ -39,6 +39,23 @@ BLE is only used for configuration. All detection data goes over Wi-Fi.
 
 ESP-IDF v5.5, C, NimBLE host. Single codebase for `esp32c6` and `esp32s3`.
 
+### Memory
+
+Fixed footprint: everything our code needs is allocated statically or once
+during `app_main`, and never after. `no_heap.h` (included last in every source
+file) poisons `malloc`/`free` and the dynamic FreeRTOS constructors, so any
+runtime allocation in our code is a compile error. JSON is written with a
+fixed-buffer writer and parsed with jsmn into a static token array; numbers are
+integers or fixed-point (no `printf("%f")` / `strtod`, which allocate in
+newlib). Settings that would require tearing down and recreating ESP-IDF
+clients (Wi-Fi, MQTT, NTP) are applied by rebooting.
+
+ESP-IDF itself (lwIP, Wi-Fi, NimBLE connections) still borrows and returns
+heap internally. Free heap and its low-water mark are published in status so
+drift would be visible.
+
+### Radio
+
 One 2.4 GHz radio is time-shared between Wi-Fi and BLE (ESP-IDF software
 coexistence). Wi-Fi runs with modem sleep (`WIFI_PS_MIN_MODEM`), which coex
 requires.
@@ -63,8 +80,8 @@ requires.
 - Each advertisement updates an entry keyed by `(addr, addr_type)`:
   count, RSSI sum, RSSI min/max, last seen, and a hash of the advertisement
   payload. The raw payload is kept so it can be sent when it changes.
-- Every report period (default 1 s) the table is flushed into one MQTT
-  message, then reset. Entries not seen for 30 s are evicted.
+- Every report period (default 1 s) the table is flushed into MQTT report
+  messages of at most 4 KiB each, then reset. Entries not seen for 30 s are evicted.
 - `rssi_min` (default −100 dBm) drops weak advertisements at the node, to save
   bandwidth (the "sensitivity" setting).
 
@@ -116,7 +133,7 @@ byte 0: bit7 = final frame, bits0-6 = frame sequence (wraps)
 byte 1..: payload chunk
 ```
 
-A message ends at a frame with bit7 set. Max message size 4 KiB.
+A message ends at a frame with bit7 set. Max request 1 KiB, max response 2 KiB.
 
 ### RPC
 
@@ -137,7 +154,11 @@ Event (unsolicited): `{"ev": "wifi.scan", "p": {...}}`
 | `reboot`         | yes  |                                                             |
 | `factory_reset`  | yes  |                                                             |
 
-Config keys: `name`, `pos` (`[x,y,z]` m), `role`, `wifi.ssid`, `wifi.pass`,
+`adopt` and `config.set` return `{"reboot": bool}`. Changing any `wifi.*`,
+`mqtt.*` or `ntp.server` key reboots the node about 0.5 s after the response.
+Other keys apply immediately.
+
+Config keys: `name`, `pos` (`[x,y,z]` m, mm resolution), `role`, `led`, `wifi.ssid`, `wifi.pass`,
 `mqtt.uri`, `mqtt.user`, `mqtt.pass`, `mqtt.prefix`, `scan.interval_ms`,
 `scan.window_ms`, `scan.active`, `scan.rssi_min`, `report.period_ms`,
 `beacon.interval_ms`, `beacon.tx_dbm`, `ntp.server`.
@@ -166,18 +187,21 @@ Prefix default `bletrack`. `<sys>` = system ID, `<node>` = node MAC (12 hex).
 
 | Topic                              | Dir      | Retain | Payload                       |
 |------------------------------------|----------|--------|-------------------------------|
-| `<p>/<sys>/node/<node>/status`     | node→    | yes    | status JSON; LWT `{"online":false}` |
+| `<p>/<sys>/node/<node>/status`     | node→    | yes    | status JSON (QoS 0, every 30 s); LWT `{"online":false}` |
 | `<p>/<sys>/node/<node>/report`     | node→    | no     | report JSON (below)           |
 | `<p>/<sys>/device/<dev>/pos`       | hub→     | yes    | position estimate             |
 | `<p>/<sys>/hub/status`             | hub→     | yes    | hub status                    |
 
-Report (v1, JSON):
+Report (v1, JSON). A window with many devices is split into several parts with
+the same `t`; the last part carries `"end": true`.
 
 ```json
 {
   "v": 1,
   "t": 1764500000123,          // ms since epoch, window end (SNTP time)
   "w": 1000,                   // window length ms
+  "p": 0,                      // part index within the window
+  "end": true,                 // only on the last part
   "d": [
     {
       "a": "c0ffee123456",     // address
