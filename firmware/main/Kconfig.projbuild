@@ -20,4 +20,14 @@ menu "bletrack board"
             Active-low button (BOOT on dev kits). Short press toggles the
             LED; hold 10 s for factory reset.
 
+    config BLETRACK_WIFI_TX_DBM
+        int "Default max Wi-Fi TX power (dBm)"
+        range 2 20
+        default 20
+        help
+            Some boards (poor antenna matching or power regulation) can't
+            connect at full power: the AP never hears them and connects fail
+            with reason 2 (AUTH_EXPIRE). Lower this for those boards. Can also
+            be changed per node over BLE (wifi.tx_dbm).
+
 endmenu

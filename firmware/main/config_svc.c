@@ -519,6 +519,7 @@ static bool m_config_get(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     jw_kbool(w, "led",                c->led_enabled);
     jw_kstr(w,  "wifi.ssid",          c->wifi_ssid);
     jw_kbool(w, "wifi.pass_set",      c->wifi_pass[0] != '\0');
+    jw_kint(w,  "wifi.tx_dbm",        c->wifi_tx_dbm);
     jw_kstr(w,  "mqtt.uri",           c->mqtt_uri);
     jw_kstr(w,  "mqtt.user",          c->mqtt_user);
     jw_kbool(w, "mqtt.pass_set",      c->mqtt_pass[0] != '\0');
@@ -579,6 +580,7 @@ static bool m_config_set(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     if (c.mqtt_prefix[0] == '\0') {
         bad = true;
     }
+    if (get_int(r, p, "wifi.tx_dbm", 2, 20, &v, &bad))            { c.wifi_tx_dbm = v; ch_net = true; }
 
     if (get_int(r, p, "scan.interval_ms", 10, 10240, &v, &bad))   { c.scan_interval_ms = v; ch_ble = true; }
     if (get_int(r, p, "scan.window_ms", 10, 10240, &v, &bad))     { c.scan_window_ms = v; ch_ble = true; }

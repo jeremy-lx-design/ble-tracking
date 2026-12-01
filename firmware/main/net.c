@@ -136,6 +136,9 @@ void net_init(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     /* Required for Wi-Fi / BLE coexistence. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
+    /* Some boards can't transmit cleanly at full power: their frames are never
+     * received and connects fail with AUTH_EXPIRE. Units of 0.25 dBm. */
+    esp_wifi_set_max_tx_power((int8_t)(c->wifi_tx_dbm * 4));
 
     if (c->ntp_server[0]) {
         esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG(c->ntp_server);

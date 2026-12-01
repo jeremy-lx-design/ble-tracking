@@ -31,6 +31,7 @@ typedef struct {
     /* network */
     char wifi_ssid[NODE_SSID_MAX];
     char wifi_pass[NODE_PASS_MAX];
+    int8_t wifi_tx_dbm;     /* max Wi-Fi TX power, 2..20 */
     char mqtt_uri[NODE_URI_MAX];
     char mqtt_user[NODE_CRED_MAX];
     char mqtt_pass[NODE_CRED_MAX];
@@ -50,7 +51,7 @@ typedef struct {
     int8_t beacon_tx_1m_dbm;
 } node_config_t;
 
-#define NODE_CONFIG_VERSION 3
+#define NODE_CONFIG_VERSION 4
 
 /* Load from NVS (or defaults). Must be called once at boot. */
 esp_err_t node_config_init(void);

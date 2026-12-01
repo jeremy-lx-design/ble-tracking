@@ -8,6 +8,7 @@
 #include "esp_mac.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include "no_heap.h"
 
 static const char *TAG = "config";
@@ -28,6 +29,7 @@ static void set_defaults(node_config_t *c)
     c->led_enabled = true;
     strcpy(c->mqtt_prefix, BLETRACK_MQTT_DEFAULT_PREFIX);
     strcpy(c->ntp_server, "pool.ntp.org");
+    c->wifi_tx_dbm = CONFIG_BLETRACK_WIFI_TX_DBM;
 
     c->scan_interval_ms = 100;
     c->scan_window_ms = 100;
