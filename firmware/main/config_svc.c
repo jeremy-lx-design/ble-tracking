@@ -588,7 +588,15 @@ static bool m_config_set(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     if (get_int(r, p, "scan.rssi_min", -127, 0, &v, &bad))        { c.scan_rssi_min = v; }
     if (get_int(r, p, "report.period_ms", 200, 60000, &v, &bad))  { c.report_period_ms = v; }
     if (get_int(r, p, "beacon.interval_ms", 20, 10240, &v, &bad)) { c.beacon_interval_ms = v; ch_ble = true; }
-    if (get_int(r, p, "beacon.tx_dbm", -24, 20, &v, &bad))        { c.beacon_tx_dbm = v; ch_ble = true; }
+    if (get_int(r, p, "beacon.tx_dbm", -24, 20, &v, &bad)) {
+        /* RSSI at 1 m moves with TX power unless the caller sets it too. */
+        if (jr_find(r, p, "beacon.tx_1m_dbm") < 0) {
+            int32_t shifted = c.beacon_tx_1m_dbm + (v - c.beacon_tx_dbm);
+            c.beacon_tx_1m_dbm = shifted > 0 ? 0 : shifted < -100 ? -100 : shifted;
+        }
+        c.beacon_tx_dbm = v;
+        ch_ble = true;
+    }
     if (get_int(r, p, "beacon.tx_1m_dbm", -100, 0, &v, &bad))     { c.beacon_tx_1m_dbm = v; ch_ble = true; }
 
     if (bad) {

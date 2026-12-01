@@ -82,9 +82,15 @@ static void apply_tx_power(void)
 #endif
     if (lvl < 0) lvl = 0;
     if (lvl > 15) lvl = 15;
-    esp_err_t err = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, (esp_power_level_t)lvl);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "tx power: %s", esp_err_to_name(err));
+    /* Beacon, scan requests and connections (config link) all use this power. */
+    static const esp_ble_power_type_t types[] = {
+        ESP_BLE_PWR_TYPE_ADV, ESP_BLE_PWR_TYPE_SCAN, ESP_BLE_PWR_TYPE_DEFAULT,
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        esp_err_t err = esp_ble_tx_power_set(types[i], (esp_power_level_t)lvl);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "tx power (type %d): %s", types[i], esp_err_to_name(err));
+        }
     }
 }
 

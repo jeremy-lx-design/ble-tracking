@@ -88,7 +88,10 @@ requires.
 ### Node beacon
 
 Every node advertises at a fixed interval (default 200 ms) so nodes hear each
-other. Node positions are known, so node-to-node RSSI keeps the hub's path-loss
+other, at +20 dBm by default (the S3 / C6 maximum; at 0 dBm nodes a few rooms
+apart barely heard each other). The same power is used for scan requests and
+the config connection. Changing `beacon.tx_dbm` shifts `beacon.tx_1m_dbm` by
+the same amount unless both are set. Node positions are known, so node-to-node RSSI keeps the hub's path-loss
 model calibrated all the time. Dedicated calibration points are optional
 (any node can be configured as beacon-only).
 
