@@ -168,9 +168,13 @@ typedef struct {
     double ema_alpha;      /* RSSI smoothing per window (0.35) */
     double sigma_db;       /* model + measurement error, dB (5) */
     double sensitivity;    /* weakest RSSI a node reports, dBm (-95) */
-    double speed;          /* motion diffusion, m/s (0.6) */
-    double link_fresh;     /* s a link counts as heard (3.5) */
-    double link_missing;   /* s without hearing before it counts as not heard (10) */
+    double speed;          /* motion diffusion, m/s (0.2) */
+    double link_fresh;     /* s a link counts at full weight (3.5) */
+    double link_memory;    /* s a link's last reading is still used, less and less (30) */
+    double age_db;         /* extra uncertainty per second of age, dB (0.5) */
+    double link_missing;   /* s without hearing before it counts as not heard (60) */
+    double evidence_tau;   /* s: each update applies dt / (dt + tau) of the evidence (2) */
+    double est_power;      /* position = mean of posterior^p: >1 favours the likeliest area (4) */
     double device_timeout; /* s before a device is forgotten (60) */
     int    min_windows;    /* link windows before it's used in the fit (5) */
 } trk_params_t;

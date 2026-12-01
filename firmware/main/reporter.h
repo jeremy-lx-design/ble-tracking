@@ -23,6 +23,10 @@ bool reporter_publish_report(const char *json, size_t len);
 /* Publish the retained status message now. */
 void reporter_publish_status(void);
 
+/* Retained settings snapshot (<prefix>/<sys>/node/<id>/settings), republished
+ * after every change. Call periodically from a task; cheap when nothing changed. */
+void reporter_tick(void);
+
 /* RPC response for a request received on .../cmd. */
 void reporter_publish_rsp(const char *json, size_t len);
 

@@ -24,7 +24,10 @@ Thumbs.db
 .DS_Store
 
 firmware/sdkconfig
+firmware/sdkconfig.*
+!firmware/sdkconfig.defaults
 firmware/dependencies.lock
 app/build/
 /build/
 data/logs/
+firmware/build-*/

@@ -359,10 +359,25 @@ static void on_info(void *user, const cJSON *res, const cJSON *err)
     node_call(n, "auth", p, on_auth, n);
 }
 
+static void on_adopt_net(void *user, const cJSON *res, const cJSON *err)
+{
+    node_t *n = user;
+    if (res && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(res, "reboot"))) {
+        n->rebooting = true;
+        set_status(n, NODE_READY, "adopted; restarting to join \"%s\"", n->sys->net.ssid);
+    } else {
+        become_ready(n);
+    }
+}
+
 static void on_adopt(void *user, const cJSON *res, const cJSON *err)
 {
     node_t *n = user;
-    if (res) {
+    if (res && system_net_ready(n->sys)) {
+        /* new nodes join the system network straight away */
+        set_status(n, NODE_READY, "adopted; sending network settings...");
+        node_call(n, "config.set", system_net_params(n->sys), on_adopt_net, n);
+    } else if (res) {
         become_ready(n);
     } else {
         const cJSON *m = cJSON_GetObjectItemCaseSensitive(err, "msg");

@@ -1,8 +1,36 @@
 menu "bletrack board"
 
+    choice BLETRACK_BOARD
+        prompt "Board"
+        default BLETRACK_BOARD_DEVKIT
+        help
+            Selects pins and on-board peripherals. Each board gets its own
+            firmware image: OTA refuses an image built for another board.
+
+        config BLETRACK_BOARD_DEVKIT
+            bool "Espressif DevKitC (ESP32-S3 / ESP32-C6) with RGB LED"
+
+        config BLETRACK_BOARD_WS_AMOLED_191
+            bool "Waveshare ESP32-S3-AMOLED-1.91 (display, optional touch)"
+            depends on IDF_TARGET_ESP32S3
+            select BLETRACK_DISPLAY_AMOLED
+    endchoice
+
+    config BLETRACK_BOARD_ID
+        string
+        default "ws-amoled-191" if BLETRACK_BOARD_WS_AMOLED_191
+        default "devkit"
+
+    config BLETRACK_DISPLAY_AMOLED
+        bool
+        help
+            536x240 RM67162 AMOLED on QSPI (Waveshare 1.91). Touch (FT3168)
+            is probed at boot.
+
     config BLETRACK_LED_GPIO
         int "WS2812 status LED GPIO (-1 = none)"
         range -1 48
+        default -1 if BLETRACK_BOARD_WS_AMOLED_191
         default 48 if IDF_TARGET_ESP32S3
         default 8 if IDF_TARGET_ESP32C6
         default -1
@@ -17,8 +45,33 @@ menu "bletrack board"
         default 9 if IDF_TARGET_ESP32C6
         default -1
         help
-            Active-low button (BOOT on dev kits). Short press toggles the
-            LED; hold 10 s for factory reset.
+            Active-low button (BOOT on dev kits). With a screen: short press =
+            next, long press = select. Without: short press toggles the LED.
+            Hold 10 s for factory reset.
+
+    config BLETRACK_OLED_SSD1306
+        bool "2-line SSD1306 OLED (128x32, I2C)"
+        default n
+        help
+            Optional small text display. Shows the same menus as the big
+            screen, two lines at a time.
+
+    config BLETRACK_OLED_SDA
+        int "OLED SDA GPIO"
+        depends on BLETRACK_OLED_SSD1306
+        range 0 48
+        default 8
+
+    config BLETRACK_OLED_SCL
+        int "OLED SCL GPIO"
+        depends on BLETRACK_OLED_SSD1306
+        range 0 48
+        default 9
+
+    config BLETRACK_OLED_ADDR
+        hex "OLED I2C address"
+        depends on BLETRACK_OLED_SSD1306
+        default 0x3C
 
     config BLETRACK_WIFI_TX_DBM
         int "Default max Wi-Fi TX power (dBm)"
@@ -28,6 +81,6 @@ menu "bletrack board"
             Some boards (poor antenna matching or power regulation) can't
             connect at full power: the AP never hears them and connects fail
             with reason 2 (AUTH_EXPIRE). Lower this for those boards. Can also
-            be changed per node over BLE (wifi.tx_dbm).
+            be changed per node (wifi.tx_dbm).
 
 endmenu

@@ -6,6 +6,7 @@
 #   make all                  build app, editor and hub
 #   make firmware             build node firmware      (needs the ESP-IDF environment)
 #   make flash PORT=COM4      flash a node over USB    (needs the ESP-IDF environment)
+#   BOARD=ws-amoled-191       firmware / flash for another board (see firmware/boards)
 #   make clean
 #
 # CONFIG=Debug keeps a console window with logs (default: Release).
@@ -14,6 +15,7 @@ CONFIG ?= Release
 BUILD  ?= build
 SCENE  ?=
 PORT   ?=
+BOARD  ?= devkit
 TARGET ?= esp32s3
 
 ifeq ($(OS),Windows_NT)
@@ -61,11 +63,23 @@ run: app
 run-editor: editor
 	$(call fix,$(EDITOR_BIN)) $(SCENE)
 
+# BOARD=devkit (default) builds into firmware/build; other boards get their own
+# build dir and sdkconfig, e.g. make firmware BOARD=ws-amoled-191
+ifeq ($(BOARD),devkit)
+IDF_BOARD :=
+else
+IDF_BOARD := -B build-$(BOARD) -D SDKCONFIG=sdkconfig.$(BOARD) -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/$(BOARD).defaults"
+endif
+
 firmware:
+ifeq ($(BOARD),devkit)
 	cd firmware && $(if $(wildcard firmware/sdkconfig),,idf.py set-target $(TARGET) &&) idf.py build
+else
+	cd firmware && idf.py $(IDF_BOARD) build
+endif
 
 flash:
-	cd firmware && idf.py $(if $(PORT),-p $(PORT)) flash
+	cd firmware && idf.py $(IDF_BOARD) $(if $(PORT),-p $(PORT)) flash
 
 clean:
 	cmake -E rm -rf $(BUILD)

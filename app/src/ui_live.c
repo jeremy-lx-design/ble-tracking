@@ -18,6 +18,7 @@
 #define V2(x, y)        ((ImVec2_c){ (float)(x), (float)(y) })
 #define V4(r, g, b, a)  ((ImVec4_c){ (float)(r), (float)(g), (float)(b), (float)(a) })
 #define RGBA(r, g, b, a) ((ImU32)(((a) << 24) | ((b) << 16) | ((g) << 8) | (r)))
+#define COL_DIM         V4(0.55, 0.58, 0.62, 1)
 #define COL_OK          V4(0.40, 0.85, 0.45, 1)
 #define COL_WARN        V4(0.95, 0.75, 0.30, 1)
 #define COL_BAD         V4(0.95, 0.40, 0.40, 1)
@@ -74,6 +75,8 @@ struct live {
     char               fw_msg[200];
     ota_xfer_t         ota[TRK_MAX_NODES];
     char               place_msg[256];
+    struct { char id[13]; cJSON *json; } node_set[TRK_MAX_NODES];
+    int                n_node_set;
 };
 
 static void send_node_positions(live_t *l);
@@ -134,6 +137,7 @@ void live_destroy(live_t *l)
     fp_free(&l->fp);
     fwimage_free(&l->fw);
     free(l->cal);
+    for (int k = 0; k < l->n_node_set; k++) cJSON_Delete(l->node_set[k].json);
     free(l);
 }
 
@@ -182,6 +186,19 @@ static bool on_mgmt(live_t *l, const char *topic, const uint8_t *payload, size_t
             l->rsp_cb(l->rsp_user, id, json, len);
         }
         cJSON_Delete(o);
+    } else if (strcmp(kind, "settings") == 0) {
+        cJSON *o = cJSON_Parse(json);
+        if (o) {
+            int k = 0;
+            while (k < l->n_node_set && strcmp(l->node_set[k].id, id) != 0) k++;
+            if (k == l->n_node_set && k < TRK_MAX_NODES) snprintf(l->node_set[l->n_node_set++].id, 13, "%s", id);
+            if (k < l->n_node_set) {
+                cJSON_Delete(l->node_set[k].json);
+                l->node_set[k].json = o;
+            } else {
+                cJSON_Delete(o);
+            }
+        }
     } else if (strcmp(kind, "ota") == 0 && x) {
         cJSON *o = cJSON_Parse(json);
         const cJSON *st = cJSON_GetObjectItemCaseSensitive(o, "state");
@@ -1573,6 +1590,71 @@ bool live_draw_network(live_t *l, char out_id[13], char out_name[32])
         igTextColored(COL_BAD, "%s", l->fw_msg);
     }
     return clicked;
+}
+
+const cJSON *live_node_settings(live_t *l, const char *node_id)
+{
+    for (int k = 0; k < l->n_node_set; k++) {
+        if (strcmp(l->node_set[k].id, node_id) == 0) return l->node_set[k].json;
+    }
+    return NULL;
+}
+
+static bool same_str(const cJSON *o, const char *key, const char *want)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsString(v) && strcmp(v->valuestring, want) == 0;
+}
+
+const char *live_net_status(live_t *l, const char *node_id)
+{
+    const cJSON *s = live_node_settings(l, node_id);
+    if (!s) return "unknown";
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s, "net.custom"))) return "own network";
+    const sys_net_t *n = &l->sys->net;
+    bool same = same_str(s, "wifi.ssid", n->ssid) && same_str(s, "mqtt.uri", n->mqtt_uri) &&
+                same_str(s, "mqtt.user", n->mqtt_user) &&
+                same_str(s, "mqtt.prefix", n->mqtt_prefix[0] ? n->mqtt_prefix : "bletrack");
+    return same ? "in sync" : "differs";
+}
+
+void live_draw_net_status(live_t *l)
+{
+    if (!l->trk.n_nodes) return;
+    if (igBeginTable("netsync", 2, ImGuiTableFlags_SizingFixedFit, V2(0, 0), 0)) {
+        for (int i = 0; i < l->trk.n_nodes; i++) {
+            const trk_node_t *n = &l->trk.nodes[i];
+            const char *st = live_net_status(l, n->id);
+            igTableNextRow(0, 0);
+            igTableNextColumn();
+            igText("%s", n->name[0] ? n->name : n->id);
+            igTableNextColumn();
+            ImVec4_c c = strcmp(st, "in sync") == 0 ? COL_OK : strcmp(st, "differs") == 0 ? COL_WARN : COL_DIM;
+            igTextColored(c, "%s%s", st, strcmp(st, "unknown") == 0 ? " (older firmware)" : "");
+        }
+        igEndTable();
+    }
+}
+
+int live_push_network(live_t *l, int *skipped_custom)
+{
+    int sent = 0, custom = 0;
+    for (int i = 0; i < l->trk.n_nodes; i++) {
+        const trk_node_t *n = &l->trk.nodes[i];
+        if (!n->online) continue;
+        if (strcmp(live_net_status(l, n->id), "own network") == 0) {
+            custom++;
+            continue;
+        }
+        char *env = remote_envelope(l->sys, 910000 + i, "config.set", system_net_params(l->sys), &l->last_ts);
+        char t[200];
+        snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
+        mqtt_publish(l->m, t, env, strlen(env), false);
+        cJSON_free(env);
+        sent++;
+    }
+    if (skipped_custom) *skipped_custom = custom;
+    return sent;
 }
 
 /* Push node marker positions from the floorplan to the matching nodes (signed RPC). */

@@ -16,6 +16,8 @@
 #include "net.h"
 #include "node_config.h"
 #include "ota.h"
+#include "board.h"
+#include "settings.h"
 #include "stats.h"
 #include "no_heap.h"
 
@@ -33,6 +35,9 @@ static char                     s_topic_rsp[TOPIC_MAX];      /* out: RPC respons
 static char                     s_topic_ota[TOPIC_MAX];      /* out: update progress */
 static char                     s_topic_ota_req[TOPIC_MAX];  /* out: chunk requests */
 static char                     s_topic_ota_data[TOPIC_MAX]; /* in:  chunks */
+static char                     s_topic_settings[TOPIC_MAX]; /* out: retained settings */
+static volatile bool            s_settings_dirty = true;
+static char                     s_settings_buf[1280];        /* report task only */
 
 /* Status is built from two tasks (MQTT connect event, report task). */
 static SemaphoreHandle_t        s_status_lock;
@@ -64,6 +69,7 @@ static int build_status(void)
     jw_kstr(&w, "name", c->name);
     jw_kstr(&w, "fw", esp_app_get_description()->version);
     jw_kstr(&w, "chip", CONFIG_IDF_TARGET);
+    jw_kstr(&w, "board", board_id());
     jw_kstr(&w, "slot", run ? run->label : "?");
     jw_kbool(&w, "ota", esp_ota_get_next_update_partition(NULL) != NULL);
     jw_kint(&w, "role", c->role);
@@ -134,6 +140,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_mqtt_client_subscribe(ev->client, s_topic_ota_data, 0);
         net_update_beacon();
         publish_status(ev->client);
+        s_settings_dirty = true;
         ota_on_healthy(); /* a freshly updated image has proven itself */
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -156,8 +163,30 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+static void on_settings(const uint32_t *changed, set_src_t src, void *ctx)
+{
+    s_settings_dirty = true;
+}
+
+void reporter_tick(void)
+{
+    if (!s_client || !s_connected || !s_settings_dirty) {
+        return;
+    }
+    s_settings_dirty = false;
+    jw_t w;
+    jw_init(&w, s_settings_buf, sizeof(s_settings_buf));
+    jw_obj(&w);
+    settings_to_json(&w);
+    jw_obj_end(&w);
+    if (!w.err) {
+        esp_mqtt_client_publish(s_client, s_topic_settings, s_settings_buf, (int)w.len, 0, 1);
+    }
+}
+
 void reporter_init(void)
 {
+    settings_subscribe(on_settings, NULL);
     s_status_lock = xSemaphoreCreateMutexStatic(&s_status_lock_buf);
 
     const node_config_t *c = node_config();
@@ -174,6 +203,7 @@ void reporter_init(void)
     TOPIC(s_topic_ota, "ota");
     TOPIC(s_topic_ota_req, "ota/req");
     TOPIC(s_topic_ota_data, "ota/data");
+    TOPIC(s_topic_settings, "settings");
 #undef TOPIC
 
     esp_mqtt_client_config_t mc = {

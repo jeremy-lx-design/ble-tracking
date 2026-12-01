@@ -53,6 +53,7 @@ typedef struct {
     bool  mqtt_pass_set;
     char  mqtt_prefix[32];
     char  ntp[64];
+    bool  custom;       /* own network instead of the system's */
 
     int   scan_interval, scan_window;
     bool  scan_active;
@@ -95,6 +96,8 @@ struct ui {
     bool         select_configure;
 
     bool         show_key;
+    sys_net_t    net_edit;      /* system network form */
+    bool         net_loaded;
 
     settings_t   set;
     live_t      *live;
@@ -279,6 +282,8 @@ static void draw_nodes(ui_t *ui)
 /* ------------------------------------------------------------------ */
 /* System                                                              */
 
+static void draw_system_network(ui_t *ui);
+
 static void draw_system(ui_t *ui)
 {
     igSeparatorText("System");
@@ -309,6 +314,53 @@ static void draw_system(ui_t *ui)
             }
         }
     }
+    draw_system_network(ui);
+}
+
+static void draw_system_network(ui_t *ui)
+{
+    sys_net_t *e = &ui->net_edit;
+    if (!ui->net_loaded) {
+        *e = ui->sys->net;
+        ui->net_loaded = true;
+    }
+    if (!igCollapsingHeader_TreeNodeFlags("Network (all nodes)", system_net_ready(ui->sys) ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    igTextDisabled("Every node uses this unless it's set to its own network.");
+    igInputText("Wi-Fi SSID", e->ssid, sizeof(e->ssid), 0, NULL, NULL);
+    igInputText("Wi-Fi password", e->pass, sizeof(e->pass), ImGuiInputTextFlags_Password, NULL, NULL);
+    igInputTextWithHint("Broker", "mqtt://192.168.1.10:1883", e->mqtt_uri, sizeof(e->mqtt_uri),
+                        ImGuiInputTextFlags_CharsNoBlank, NULL, NULL);
+    igInputText("MQTT user", e->mqtt_user, sizeof(e->mqtt_user), 0, NULL, NULL);
+    igInputText("MQTT password", e->mqtt_pass, sizeof(e->mqtt_pass), ImGuiInputTextFlags_Password, NULL, NULL);
+    igInputTextWithHint("Topic prefix", "bletrack", e->mqtt_prefix, sizeof(e->mqtt_prefix),
+                        ImGuiInputTextFlags_CharsNoBlank, NULL, NULL);
+    igInputTextWithHint("NTP server", "pool.ntp.org", e->ntp, sizeof(e->ntp), ImGuiInputTextFlags_CharsNoBlank,
+                        NULL, NULL);
+    bool changed = memcmp(e, &ui->sys->net, sizeof(*e)) != 0;
+    igBeginDisabled(!changed);
+    if (igButton("Save", V2(0, 0))) {
+        char msg[160];
+        ui->sys->net = *e;
+        if (system_save(ui->sys, msg, sizeof(msg))) toast(ui, "System network saved"); else toast(ui, "%s", msg);
+    }
+    igEndDisabled();
+    igSameLine(0, -1);
+    igBeginDisabled(!e->ssid[0] || !e->mqtt_uri[0]);
+    if (igButton("Save and send to nodes", V2(0, 0))) {
+        char msg[160];
+        ui->sys->net = *e;
+        if (!system_save(ui->sys, msg, sizeof(msg))) {
+            toast(ui, "%s", msg);
+        } else {
+            int custom = 0, sent = live_push_network(ui->live, &custom);
+            toast(ui, "Sent to %d node%s%s. Nodes that can't connect go back to their previous network after 2 min.",
+                  sent, sent == 1 ? "" : "s", custom ? " (skipped nodes with their own network)" : "");
+        }
+    }
+    igEndDisabled();
+    live_draw_net_status(ui->live);
 }
 
 /* ------------------------------------------------------------------ */
@@ -346,6 +398,7 @@ static void load_form(ui_t *ui, const cJSON *c)
     snprintf(f->ssid, sizeof(f->ssid), "%s", jstr(c, "wifi.ssid", ""));
     f->pass_set = jbool(c, "wifi.pass_set");
     f->tx_dbm = (int)jnum(c, "wifi.tx_dbm", 20);
+    f->custom = jbool(c, "net.custom");
     snprintf(f->mqtt_uri, sizeof(f->mqtt_uri), "%s", jstr(c, "mqtt.uri", ""));
     snprintf(f->mqtt_user, sizeof(f->mqtt_user), "%s", jstr(c, "mqtt.user", ""));
     f->mqtt_pass_set = jbool(c, "mqtt.pass_set");
@@ -475,6 +528,36 @@ static const char *auth_name(int a)
 static void tab_network(ui_t *ui)
 {
     form_t *f = &ui->form;
+    const sys_net_t *sn = &ui->sys->net;
+    igCheckbox("Use its own network instead of the system's", &f->custom);
+    if (igIsItemHovered(0)) {
+        igSetTooltip("Off: this node uses the network set under System > Network, and follows\n"
+                     "changes made there. On: set Wi-Fi and MQTT for this node only.");
+    }
+    if (!f->custom) {
+        igSpacing();
+        if (system_net_ready(ui->sys)) {
+            igText("Follows the system network: Wi-Fi \"%s\", broker %s", sn->ssid, sn->mqtt_uri);
+        } else {
+            igTextColored(COL_WARN, "The system network isn't set up yet: System > Network (left panel).");
+        }
+        igSliderInt("Max TX power", &f->tx_dbm, 2, 20, "%d dBm", 0);
+        if (igIsItemHovered(0)) {
+            igSetTooltip("Per node (hardware dependent). Lower this if the node can't connect\n"
+                         "(AUTH_EXPIRE): some boards can't transmit cleanly at full power.");
+        }
+        igSpacing();
+        igBeginDisabled(!system_net_ready(ui->sys));
+        if (igButton("Apply", V2(180, 0))) {
+            cJSON *p = system_net_params(ui->sys);
+            cJSON_AddNumberToObject(p, "wifi.tx_dbm", f->tx_dbm);
+            node_call(&ui->node, "config.set", p, on_saved, ui);
+        }
+        igEndDisabled();
+        igSameLine(0, -1);
+        igTextDisabled("restarts the node only if something changed; reverts by itself if it can't connect");
+        return;
+    }
     igSeparatorText("Wi-Fi");
     igInputText("SSID", f->ssid, sizeof(f->ssid), 0, NULL, NULL);
     igSameLine(0, -1);
@@ -520,6 +603,7 @@ static void tab_network(ui_t *ui)
     igSpacing();
     if (igButton("Apply (reboots node)", V2(180, 0))) {
         cJSON *p = cJSON_CreateObject();
+        cJSON_AddBoolToObject(p, "net.custom", true);
         cJSON_AddStringToObject(p, "wifi.ssid", f->ssid);
         if (f->pass[0] || !f->pass_set) {
             cJSON_AddStringToObject(p, "wifi.pass", f->pass);

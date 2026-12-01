@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "ble.h"
+#include "board.h"
 #include "bletrack_proto.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -29,6 +30,7 @@
 #include "ota.h"
 #include "node_config.h"
 #include "reporter.h"
+#include "settings.h"
 #include "stats.h"
 #include "ui.h"
 #include "no_heap.h"
@@ -358,21 +360,6 @@ static void hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, siz
     memset(pad, 0, sizeof(pad));
 }
 
-/* Optional string param. Sets *found if present, *bad if wrong type/too long. */
-static void get_str(const jr_t *r, int p, const char *key, char *dst, size_t cap,
-                    bool *found, bool *bad)
-{
-    int i = jr_find(r, p, key);
-    if (i < 0) {
-        return;
-    }
-    if (!jr_str(r, i, dst, cap)) {
-        *bad = true;
-        return;
-    }
-    *found = true;
-}
-
 static bool get_int(const jr_t *r, int p, const char *key, int32_t lo, int32_t hi,
                     int32_t *out, bool *bad)
 {
@@ -386,19 +373,6 @@ static bool get_int(const jr_t *r, int p, const char *key, int32_t lo, int32_t h
         return false;
     }
     *out = v;
-    return true;
-}
-
-static bool get_bool(const jr_t *r, int p, const char *key, bool *out, bool *bad)
-{
-    int i = jr_find(r, p, key);
-    if (i < 0) {
-        return false;
-    }
-    if (!jr_bool(r, i, out)) {
-        *bad = true;
-        return false;
-    }
     return true;
 }
 
@@ -424,6 +398,7 @@ static bool m_info(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     jw_kint(w,  "proto",     BLETRACK_PROTO_VERSION);
     jw_kstr(w,  "fw",        esp_app_get_description()->version);
     jw_kstr(w,  "chip",      CONFIG_IDF_TARGET);
+    jw_kstr(w,  "board",     board_id());
     jw_kstr(w,  "id",        node_id());
     jw_kstr(w,  "name",      c->name);
     jw_kbool(w, "adopted",   c->adopted);
@@ -514,33 +489,31 @@ static bool m_identify(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
 
 static bool m_config_get(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
 {
-    const node_config_t *c = node_config();
-    jw_kstr(w,  "name",               c->name);
-    jw_key(w,   "pos");
-    jw_arr(w);
-    for (int i = 0; i < 3; i++) {
-        jw_fixed(w, c->pos_mm[i], 3);
-    }
-    jw_arr_end(w);
-    jw_kint(w,  "role",               c->role);
-    jw_kbool(w, "led",                c->led_enabled);
-    jw_kstr(w,  "wifi.ssid",          c->wifi_ssid);
-    jw_kbool(w, "wifi.pass_set",      c->wifi_pass[0] != '\0');
-    jw_kint(w,  "wifi.tx_dbm",        c->wifi_tx_dbm);
-    jw_kstr(w,  "mqtt.uri",           c->mqtt_uri);
-    jw_kstr(w,  "mqtt.user",          c->mqtt_user);
-    jw_kbool(w, "mqtt.pass_set",      c->mqtt_pass[0] != '\0');
-    jw_kstr(w,  "mqtt.prefix",        c->mqtt_prefix);
-    jw_kstr(w,  "ntp.server",         c->ntp_server);
-    jw_kint(w,  "scan.interval_ms",   c->scan_interval_ms);
-    jw_kint(w,  "scan.window_ms",     c->scan_window_ms);
-    jw_kbool(w, "scan.active",        c->scan_active);
-    jw_kint(w,  "scan.rssi_min",      c->scan_rssi_min);
-    jw_kint(w,  "report.period_ms",   c->report_period_ms);
-    jw_kint(w,  "beacon.interval_ms", c->beacon_interval_ms);
-    jw_kint(w,  "beacon.tx_dbm",      c->beacon_tx_dbm);
-    jw_kint(w,  "beacon.tx_1m_dbm",   c->beacon_tx_1m_dbm);
+    settings_to_json(w);
     return true;
+}
+
+static char s_errbuf[96]; /* RPC task only */
+
+static bool set_from_json(settings_txn_t *t, const setting_t *s, const jr_t *r, int v)
+{
+    if (s->type == SET_STR) {
+        static char buf[NODE_URI_MAX]; /* RPC task only; largest string setting */
+        if (!jr_str(r, v, buf, sizeof(buf))) {
+            t->error = "text expected";
+            return false;
+        }
+        return settings_set_str(t, s, buf);
+    }
+    int32_t n;
+    bool b;
+    if (s->type == SET_BOOL && jr_bool(r, v, &b)) {
+        n = b;
+    } else if (!(s->decimals ? jr_fixed(r, v, s->decimals, &n) : jr_int(r, v, &n))) {
+        t->error = "number expected";
+        return false;
+    }
+    return settings_set_int(t, s, n);
 }
 
 static bool m_config_set(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
@@ -548,83 +521,100 @@ static bool m_config_set(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     if (!jr_is_obj(r, p)) {
         FAIL(ERR_PARAM, "object expected");
     }
-    static node_config_t c; /* RPC task only */
-    c = *node_config();
-    bool bad = false, ch_ble = false, ch_net = false, ch_status = false;
-    int32_t v;
-    bool b;
-
-    get_str(r, p, "name", c.name, sizeof(c.name), &ch_ble, &bad);
-    if (c.name[0] == '\0') {
-        bad = true;
-    }
-    int pos = jr_find(r, p, "pos");
-    if (pos >= 0) {
-        if (!jr_is_arr(r, pos) || r->t[pos].size != 3) {
-            bad = true;
-        } else {
-            for (int i = 0, t = pos + 1; i < 3; i++, t = jr_skip(r, t)) {
+    static settings_txn_t t; /* RPC task only */
+    static const char *const axes[3] = { "pos.x", "pos.y", "pos.z" };
+    settings_begin(&t);
+    for (int k = p + 1, n = 0; n < r->t[p].size; n++) {
+        char key[40];
+        int v = k + 1;
+        if (!jr_str(r, k, key, sizeof(key))) {
+            FAIL(ERR_PARAM, "bad key");
+        }
+        if (strcmp(key, "pos") == 0) {
+            if (!jr_is_arr(r, v) || r->t[v].size != 3) {
+                FAIL(ERR_PARAM, "pos: [x, y, z] in meters");
+            }
+            for (int i = 0, tt = v + 1; i < 3; i++, tt = jr_skip(r, tt)) {
                 int32_t mm;
-                if (!jr_fixed(r, t, 3, &mm) || mm < -1000000 || mm > 1000000) {
-                    bad = true;
-                } else {
-                    c.pos_mm[i] = mm;
+                if (!jr_fixed(r, tt, 3, &mm) || !settings_set_int(&t, settings_find(axes[i]), mm)) {
+                    FAIL(ERR_PARAM, "pos: [x, y, z] in meters");
                 }
             }
-            ch_status = true;
+        } else {
+            const setting_t *s = settings_find(key);
+            if (!s) {
+                snprintf(s_errbuf, sizeof(s_errbuf), "unknown setting: %s", key);
+                FAIL(ERR_PARAM, s_errbuf);
+            }
+            if (!set_from_json(&t, s, r, v)) {
+                snprintf(s_errbuf, sizeof(s_errbuf), "%s: %s", key, t.error);
+                FAIL(ERR_PARAM, s_errbuf);
+            }
         }
+        k = jr_skip(r, v);
     }
-    if (get_int(r, p, "role", 0, 1, &v, &bad))            { c.role = v; ch_ble = true; }
-    if (get_bool(r, p, "led", &b, &bad))                    { c.led_enabled = b; }
-
-    get_str(r, p, "wifi.ssid",   c.wifi_ssid,   sizeof(c.wifi_ssid),   &ch_net, &bad);
-    get_str(r, p, "wifi.pass",   c.wifi_pass,   sizeof(c.wifi_pass),   &ch_net, &bad);
-    get_str(r, p, "ntp.server",  c.ntp_server,  sizeof(c.ntp_server),  &ch_net, &bad);
-    get_str(r, p, "mqtt.uri",    c.mqtt_uri,    sizeof(c.mqtt_uri),    &ch_net, &bad);
-    get_str(r, p, "mqtt.user",   c.mqtt_user,   sizeof(c.mqtt_user),   &ch_net, &bad);
-    get_str(r, p, "mqtt.pass",   c.mqtt_pass,   sizeof(c.mqtt_pass),   &ch_net, &bad);
-    get_str(r, p, "mqtt.prefix", c.mqtt_prefix, sizeof(c.mqtt_prefix), &ch_net, &bad);
-    if (c.mqtt_prefix[0] == '\0') {
-        bad = true;
-    }
-    if (get_int(r, p, "wifi.tx_dbm", 2, 20, &v, &bad))            { c.wifi_tx_dbm = v; ch_net = true; }
-
-    if (get_int(r, p, "scan.interval_ms", 10, 10240, &v, &bad))   { c.scan_interval_ms = v; ch_ble = true; }
-    if (get_int(r, p, "scan.window_ms", 10, 10240, &v, &bad))     { c.scan_window_ms = v; ch_ble = true; }
-    if (get_bool(r, p, "scan.active", &b, &bad))                    { c.scan_active = b; ch_ble = true; }
-    if (get_int(r, p, "scan.rssi_min", -127, 0, &v, &bad))        { c.scan_rssi_min = v; }
-    if (get_int(r, p, "report.period_ms", 200, 60000, &v, &bad))  { c.report_period_ms = v; }
-    if (get_int(r, p, "beacon.interval_ms", 20, 10240, &v, &bad)) { c.beacon_interval_ms = v; ch_ble = true; }
-    if (get_int(r, p, "beacon.tx_dbm", -24, 20, &v, &bad)) {
-        /* RSSI at 1 m moves with TX power unless the caller sets it too. */
-        if (jr_find(r, p, "beacon.tx_1m_dbm") < 0) {
-            int32_t shifted = c.beacon_tx_1m_dbm + (v - c.beacon_tx_dbm);
-            c.beacon_tx_1m_dbm = shifted > 0 ? 0 : shifted < -100 ? -100 : shifted;
-        }
-        c.beacon_tx_dbm = v;
-        ch_ble = true;
-    }
-    if (get_int(r, p, "beacon.tx_1m_dbm", -100, 0, &v, &bad))     { c.beacon_tx_1m_dbm = v; ch_ble = true; }
-
-    if (bad) {
-        FAIL(ERR_PARAM, "invalid value");
-    }
-    if (c.scan_window_ms > c.scan_interval_ms) {
-        FAIL(ERR_PARAM, "scan.window_ms must be <= scan.interval_ms");
-    }
-    if (node_config_save(&c) != ESP_OK) {
-        FAIL(ERR_INTERNAL, "save failed");
-    }
-
-    if (ch_ble) {
-        ble_apply_config();
+    bool reboot = false;
+    if (!settings_commit(&t, ctx->conn == CONN_MQTT ? SRC_MQTT : SRC_BLE, &reboot)) {
+        snprintf(s_errbuf, sizeof(s_errbuf), "%s", t.error ? t.error : "failed");
+        FAIL(ERR_PARAM, s_errbuf);
     }
     /* Wi-Fi / MQTT / NTP clients are set up once at boot. */
-    ctx->reboot = ch_net;
-    if (!ch_net && (ch_ble || ch_status)) {
-        reporter_publish_status(); /* name / pos / tx1m are in status */
+    ctx->reboot = reboot;
+    jw_kbool(w, "reboot", reboot);
+    return true;
+}
+
+/*
+ * Describe the settings so clients can build forms without hardcoding them.
+ * Paged: {"offset":N} -> {"total":T,"next":M,"items":[...]}.
+ */
+static bool m_settings_schema(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
+{
+    static const char *const types[] = { "bool", "int", "str", "enum" };
+    int32_t off = 0;
+    bool bad = false;
+    get_int(r, p, "offset", 0, SETTINGS_MAX, &off, &bad);
+    if (bad) {
+        FAIL(ERR_PARAM, "offset");
     }
-    jw_kbool(w, "reboot", ctx->reboot);
+    jw_kint(w, "total", settings_count());
+    jw_key(w, "items");
+    jw_arr(w);
+    int i = off;
+    for (; i < settings_count() && i < off + 4 && jw_room(w) > 600; i++) {
+        const setting_t *s = settings_at(i);
+        jw_obj(w);
+        jw_kstr(w, "key", s->key);
+        jw_kstr(w, "label", s->label);
+        jw_kstr(w, "group", s->group);
+        jw_kstr(w, "type", types[s->type]);
+        if (s->unit) jw_kstr(w, "unit", s->unit);
+        if (s->type == SET_INT || s->type == SET_ENUM) {
+            jw_key(w, "min"); jw_fixed(w, s->min, s->decimals);
+            jw_key(w, "max"); jw_fixed(w, s->max, s->decimals);
+            if (s->type == SET_INT) { jw_key(w, "step"); jw_fixed(w, s->step, s->decimals); }
+        }
+        if (s->type == SET_STR) jw_kint(w, "max_len", s->size - 1);
+        if (s->decimals) jw_kint(w, "decimals", s->decimals);
+        if (s->flags & SETF_SECRET) jw_kbool(w, "secret", true);
+        if (s->apply & SETA_REBOOT) jw_kbool(w, "reboot", true);
+        if (!settings_available(s)) jw_kbool(w, "hidden", true);
+        if (s->names) {
+            jw_key(w, "options");
+            jw_arr(w);
+            for (int k = 0; k <= s->max - s->min; k++) jw_str(w, s->names[k]);
+            jw_arr_end(w);
+        }
+        if (s->n_presets) {
+            jw_key(w, "presets");
+            jw_arr(w);
+            for (int k = 0; k < s->n_presets; k++) jw_fixed(w, s->presets[k], s->decimals);
+            jw_arr_end(w);
+        }
+        jw_obj_end(w);
+    }
+    jw_arr_end(w);
+    jw_kint(w, "next", i < settings_count() ? i : -1);
     return true;
 }
 
@@ -711,6 +701,7 @@ static const method_t s_methods[] = {
     { "identify",      false, m_identify },
     { "config.get",    true,  m_config_get },
     { "config.set",    true,  m_config_set },
+    { "settings.schema", true, m_settings_schema },
     { "wifi.scan",     true,  m_wifi_scan },
     { "stats",         true,  m_stats },
     { "reboot",        true,  m_reboot },

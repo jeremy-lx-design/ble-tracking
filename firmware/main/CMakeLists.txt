@@ -11,6 +11,13 @@ idf_component_register(
         "ui.c"
         "json.c"
         "ota.c"
+        "settings.c"
+        "board.c"
+        "amoled.c"
+        "oled.c"
+        "fonts.c"
+        "osc.c"
+        "netguard.c"
     INCLUDE_DIRS
         "."
         "../../proto"
@@ -27,4 +34,9 @@ idf_component_register(
         mqtt
         mbedtls
         app_update
+        esp_lcd
+        esp_driver_spi
+        esp_driver_i2c
+        esp_partition
+        lwip
 )

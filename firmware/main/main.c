@@ -2,6 +2,7 @@
 #include <sys/time.h>
 
 #include "ble.h"
+#include "board.h"
 #include "config_svc.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -9,11 +10,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "net.h"
+#include "netguard.h"
 #include "node_config.h"
+#include "osc.h"
 #include "ota.h"
 #include "report.h"
 #include "reporter.h"
 #include "scanner.h"
+#include "settings.h"
 #include "stats.h"
 #include "ui.h"
 #include "no_heap.h"
@@ -72,6 +76,11 @@ static void report_task(void *arg)
         g_stats.devices = n;
         g_stats.tracked = st.tracked;
 
+        reporter_tick(); /* settings snapshot after changes */
+        if (net_connected() && (reporter_connected() || !node_config()->mqtt_uri[0])) {
+            netguard_on_online(); /* this network config works: keep it as the fallback */
+        }
+
         since_status += period;
         if (since_status >= STATUS_EVERY_MS) {
             since_status = 0;
@@ -98,13 +107,17 @@ void app_main(void)
     ESP_ERROR_CHECK(node_config_init());
     ESP_LOGI(TAG, "bletrack node %s (%s)", node_id(), node_config()->name);
 
+    board_init();
+    settings_init();
+    ui_start(); /* early: the screen shows boot progress, and knows what the board has */
+    netguard_start();
     ota_init();
     scanner_init();
     net_init();
     ble_start();
     config_svc_start();
     reporter_init();
-    ui_start();
+    osc_start();
 
     xTaskCreateStatic(report_task, "report", REPORT_STACK, NULL, 5, s_report_stack,
                       &s_report_task);

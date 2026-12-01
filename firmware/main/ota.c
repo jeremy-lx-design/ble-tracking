@@ -1,6 +1,7 @@
 #include "ota.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -11,6 +12,9 @@
 #include "freertos/task.h"
 #include "mbedtls/sha256.h"
 #include "reporter.h"
+#include "bletrack_proto.h"
+#include "board.h"
+#include "esp_partition.h"
 #include "no_heap.h"
 
 static const char *TAG = "ota";
@@ -115,6 +119,18 @@ static void run_update(void)
     if (esp_ota_end(h) != ESP_OK) {
         s_state = ST_FAILED;
         reporter_publish_ota("failed", -1, "image validation failed");
+        return;
+    }
+    /* Refuse firmware built for another board (other pins, other peripherals). */
+    bletrack_image_board_t ib = { 0 };
+    esp_partition_read(part, BLETRACK_IMAGE_BOARD_OFFSET, &ib, sizeof(ib));
+    ib.board[sizeof(ib.board) - 1] = 0;
+    const char *img_board = ib.magic == BLETRACK_IMAGE_BOARD_MAGIC ? ib.board : "devkit"; /* older images */
+    if (strcmp(img_board, board_id()) != 0) {
+        static char why[96]; /* OTA task only */
+        snprintf(why, sizeof(why), "image is for board %s, this is %s", img_board, board_id());
+        s_state = ST_FAILED;
+        reporter_publish_ota("failed", -1, why);
         return;
     }
     if (esp_ota_set_boot_partition(part) != ESP_OK) {

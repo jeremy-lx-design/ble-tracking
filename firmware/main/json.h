@@ -18,7 +18,7 @@
 
 /* ---- writer ---- */
 
-typedef struct {
+typedef struct jw {
     char   *buf;
     size_t  cap;
     size_t  len;

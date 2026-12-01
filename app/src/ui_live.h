@@ -46,6 +46,16 @@ void    live_load_calibration(live_t *l);
 const tracker_t *live_tracker(const live_t *l);
 
 mqtt_t     *live_mqtt(live_t *l);
+
+/* Last retained settings snapshot of a node (newer firmware), or NULL. */
+const struct cJSON *live_node_settings(live_t *l, const char *node_id);
+
+/* "in sync", "own network", "differs", "unknown" vs the system network. */
+const char *live_net_status(live_t *l, const char *node_id);
+
+/* Send the system network to every online node that follows it. Returns how many. */
+int live_push_network(live_t *l, int *skipped_custom);
+void live_draw_net_status(live_t *l);
 const char *live_prefix(const live_t *l);
 void        live_set_rsp_handler(live_t *l, live_rsp_cb cb, void *user);
 

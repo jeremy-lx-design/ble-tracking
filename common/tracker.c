@@ -61,9 +61,13 @@ void trk_init(tracker_t *t)
     t->params.ema_alpha = 0.35;
     t->params.sigma_db = 5;
     t->params.sensitivity = -95;
-    t->params.speed = 0.6;
+    t->params.speed = 0.2;
     t->params.link_fresh = 3.5;
-    t->params.link_missing = 10;
+    t->params.link_memory = 30;
+    t->params.age_db = 0.5;
+    t->params.link_missing = 60;
+    t->params.evidence_tau = 2;
+    t->params.est_power = 4;
     t->params.device_timeout = 60;
     t->params.min_windows = 5;
     t->model.n = t->params.default_n;
@@ -856,6 +860,7 @@ double trk_link_predict(tracker_t *t, int rx, int tx)
 typedef struct {
     int    node;
     double rssi;
+    double var;    /* extra variance (stale reading), dB^2 */
     bool   heard;
 } obs_t;
 
@@ -871,18 +876,21 @@ static double likelihood(const tracker_t *t, const obs_t *o, int n, double mu, d
     const trk_grid_t *g = &t->grid;
     int nc = g->nx * g->ny;
     double s2 = t->params.sigma_db * t->params.sigma_db, p2 = sd0 * sd0, best = -DBL_MAX;
-    int k = 0;
-    for (int i = 0; i < n; i++) k += o[i].heard;
+    double w[TRK_MAX_NODES], sw = 0;
+    for (int i = 0; i < n; i++) {
+        w[i] = o[i].heard ? 1.0 / (s2 + o[i].var) : 0;
+        sw += w[i];
+    }
     for (int c = 0; c < nc; c++) {
         if (!g->inside[c]) continue;
         double sx = 0;
-        for (int i = 0; i < n; i++) if (o[i].heard) sx += o[i].rssi - t->pred[o[i].node][c];
-        double p0 = (sx / s2 + mu / p2) / (k / s2 + 1 / p2);
+        for (int i = 0; i < n; i++) if (o[i].heard) sx += w[i] * (o[i].rssi - t->pred[o[i].node][c]);
+        double p0 = (sx + mu / p2) / (sw + 1 / p2);
         double v = -(p0 - mu) * (p0 - mu) / (2 * p2);
         for (int i = 0; i < n; i++) {
             if (o[i].heard) {
                 double e = o[i].rssi - t->pred[o[i].node][c] - p0;
-                v -= e * e / (2 * s2);
+                v -= e * e * w[i] / 2;
             } else {
                 double m = p0 + t->pred[o[i].node][c];
                 v += log_ncdf((t->params.sensitivity - m) / t->params.sigma_db);
@@ -975,14 +983,19 @@ static void update_device(tracker_t *t, trk_device_t *d, double now, float *ll)
     for (int i = 0; i < t->n_nodes; i++) {
         if (!t->tables_ok[i] || i == d->node) continue;
         const trk_link_t *l = &d->links[i];
-        if (l->used && now - l->last_seen <= t->params.link_fresh) {
+        double age = now - l->last_seen;
+        if (l->used && age <= t->params.link_memory) {
+            /* remembered readings still count, with more doubt as they age */
+            double extra = age > t->params.link_fresh ? (age - t->params.link_fresh) * t->params.age_db : 0;
             o[n].node = i;
             o[n].rssi = l->ema;
+            o[n].var = extra * extra;
             o[n].heard = true;
             n++;
-            heard++;
-        } else if (t->nodes[i].online && (!l->used || now - l->last_seen > t->params.link_missing)) {
+            if (age <= t->params.link_fresh) heard++;
+        } else if (t->nodes[i].online && (!l->used || age > t->params.link_missing)) {
             o[n].node = i;
+            o[n].var = 0;
             o[n].heard = false;
             n++;
             missing++;
@@ -1006,15 +1019,32 @@ static void update_device(tracker_t *t, trk_device_t *d, double now, float *ll)
         double dt = now - d->post_t;
         if (dt > 30) dt = 30;
         if (dt > 0) blur(g, d->post, t->params.speed * sqrt(dt) + 0.05);
+    }
+    /* Readings persist between packets: apply only part of the evidence per update,
+     * so the same reading isn't counted as new every second. */
+    double dt = d->has_pos ? now - d->post_t : 1e9;
+    double lam = t->params.evidence_tau > 0 ? dt / (dt + t->params.evidence_tau) : 1;
+    if (d->has_pos) {
+        /* a little "could be anywhere", at the same rate as the evidence */
         int ins = 0;
-        for (int c = 0; c < nc; c++) ins += g->inside[c];
-        float floor_p = 0.01f / (ins ? ins : 1);
-        for (int c = 0; c < nc; c++) if (g->inside[c]) d->post[c] = d->post[c] * 0.99f + floor_p;
+        double tot = 0;
+        for (int c = 0; c < nc; c++) { ins += g->inside[c]; tot += d->post[c]; }
+        float floor_p = (float)(0.01 * lam * tot / (ins ? ins : 1));
+        float keep = (float)(1 - 0.01 * lam);
+        for (int c = 0; c < nc; c++) if (g->inside[c]) d->post[c] = d->post[c] * keep + floor_p;
     }
     for (int c = 0; c < nc; c++) {
-        if (g->inside[c]) d->post[c] *= (float)exp(ll[c] - best);
+        if (g->inside[c]) d->post[c] *= (float)exp(lam * (ll[c] - best));
     }
-    moments(g, d->post, &d->pos[0], &d->pos[1], &d->err);
+    moments(g, d->post, &d->pos[0], &d->pos[1], &d->err); /* also normalises post */
+    if (t->params.est_power != 1) {
+        /* the mean of a wide posterior drifts towards the room's middle; weight the likeliest cells more */
+        float mx = 0;
+        double e;
+        for (int c = 0; c < nc; c++) if (d->post[c] > mx) mx = d->post[c];
+        for (int c = 0; c < nc; c++) ll[c] = mx > 0 ? (float)pow(d->post[c] / mx, t->params.est_power) : 0;
+        moments(g, ll, &d->pos[0], &d->pos[1], &e);
+    }
     d->post_t = now;
     d->has_pos = true;
 }
@@ -1031,6 +1061,7 @@ bool trk_locate(tracker_t *t, const trk_cal_t *cal, double p0, double p0_sd, dou
         o[n].node = i;
         o[n].heard = cal->obs[k].windows > 0;
         o[n].rssi = cal->obs[k].mean;
+        o[n].var = 0;
         heard += o[n].heard;
         n++;
     }

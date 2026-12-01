@@ -10,6 +10,18 @@
 
 #define BLETRACK_PROTO_VERSION 1
 
+/*
+ * Firmware images carry the board they were built for, right after
+ * esp_app_desc_t (image offset 0x20 + 256). OTA refuses other boards'
+ * images; the desktop app reads it to pick / check firmware.
+ */
+#define BLETRACK_IMAGE_BOARD_OFFSET 0x120
+#define BLETRACK_IMAGE_BOARD_MAGIC  0x424c5442u /* "BTLB" */
+typedef struct {
+    uint32_t magic;
+    char     board[28];
+} bletrack_image_board_t;
+
 /* ---- Node beacon (manufacturer specific advertising data) ---- */
 
 #define BLETRACK_COMPANY_ID     0xFFFF /* SIG "no company / testing" */

@@ -94,6 +94,29 @@ static bool valid_id(const char *id)
     return true;
 }
 
+bool system_net_ready(const bt_system_t *s)
+{
+    return s->net.ssid[0] && s->net.mqtt_uri[0];
+}
+
+cJSON *system_net_params(const bt_system_t *s)
+{
+    const sys_net_t *n = &s->net;
+    cJSON *p = cJSON_CreateObject();
+    cJSON_AddBoolToObject(p, "net.custom", false);
+    cJSON_AddStringToObject(p, "wifi.ssid", n->ssid);
+    cJSON_AddStringToObject(p, "wifi.pass", n->pass);
+    cJSON_AddStringToObject(p, "mqtt.uri", n->mqtt_uri);
+    cJSON_AddStringToObject(p, "mqtt.user", n->mqtt_user);
+    cJSON_AddStringToObject(p, "mqtt.pass", n->mqtt_pass);
+    cJSON_AddStringToObject(p, "mqtt.prefix", n->mqtt_prefix[0] ? n->mqtt_prefix : "bletrack");
+    if (n->ntp[0]) cJSON_AddStringToObject(p, "ntp.server", n->ntp);
+    return p;
+}
+
+#define NET_FIELDS(X) X(ssid, "wifi_ssid") X(pass, "wifi_pass") X(mqtt_uri, "mqtt_uri") \
+    X(mqtt_user, "mqtt_user") X(mqtt_pass, "mqtt_pass") X(mqtt_prefix, "mqtt_prefix") X(ntp, "ntp")
+
 static bool save(bt_system_t *s, char *msg, int cap)
 {
     char dir[480];
@@ -105,6 +128,10 @@ static bool save(bt_system_t *s, char *msg, int cap)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "system_id", s->id);
     cJSON_AddStringToObject(o, "key", hex);
+    cJSON *net = cJSON_AddObjectToObject(o, "network");
+#define PUT(f, k) cJSON_AddStringToObject(net, k, s->net.f);
+    NET_FIELDS(PUT)
+#undef PUT
     char *txt = cJSON_Print(o);
     cJSON_Delete(o);
 
@@ -135,7 +162,7 @@ bool system_load_or_create(bt_system_t *s, char *msg, int cap)
 
     FILE *f = fopen(s->path, "rb");
     if (f) {
-        char buf[1024];
+        char buf[4096];
         size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
         buf[n] = '\0';
@@ -146,6 +173,12 @@ bool system_load_or_create(bt_system_t *s, char *msg, int cap)
                   parse_key(key->valuestring, s->key);
         if (ok) {
             snprintf(s->id, sizeof(s->id), "%s", id->valuestring);
+            const cJSON *net = cJSON_GetObjectItemCaseSensitive(o, "network");
+            memset(&s->net, 0, sizeof(s->net));
+#define GET(f, k) { const cJSON *v = cJSON_GetObjectItemCaseSensitive(net, k); \
+                    if (cJSON_IsString(v)) snprintf(s->net.f, sizeof(s->net.f), "%s", v->valuestring); }
+            NET_FIELDS(GET)
+#undef GET
         }
         cJSON_Delete(o);
         if (ok) {
@@ -162,6 +195,11 @@ bool system_load_or_create(bt_system_t *s, char *msg, int cap)
         return false;
     }
     snprintf(s->id, sizeof(s->id), "sys-%02x%02x%02x", rnd[0], rnd[1], rnd[2]);
+    return save(s, msg, cap);
+}
+
+bool system_save(bt_system_t *s, char *msg, int cap)
+{
     return save(s, msg, cap);
 }
 
