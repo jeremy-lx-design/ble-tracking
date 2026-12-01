@@ -34,6 +34,19 @@ pressure, sound level, UWB ranging.
 
 ## Building
 
+With `make` (wraps CMake; Windows: GNU make from Chocolatey / Git for Windows):
+
+```
+make app run                 # build and start the desktop app
+make editor run-editor SCENE=data/scans/home.scene.json
+make all                     # app, scene editor, hub
+make firmware                # node firmware (ESP-IDF environment loaded)
+make flash PORT=COM4
+```
+
+`CONFIG=Debug` builds with a console window for logs (default `Release`).
+Or use CMake / ESP-IDF directly:
+
 ### Firmware
 
 ESP-IDF 5.5:
