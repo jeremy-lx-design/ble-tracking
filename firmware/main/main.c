@@ -39,7 +39,7 @@ static const char *TAG = "main";
 
 #define STATUS_EVERY_MS 30000
 #define LOG_EVERY_MS    10000
-#define REPORT_STACK    4096
+#define REPORT_STACK    3072 /* bytes; ~2.0 KB measured peak */
 
 volatile node_stats_t g_stats;
 
@@ -51,7 +51,7 @@ static StaticTask_t s_report_task;
 
 static const char *cfg_name(void) { return node_config()->name; }
 static const char *cfg_id(void) { return node_id(); }
-static bool cfg_adopted(void) { return node_config()->adopted; }
+static bool cfg_adopted(void) { return node_flag(NODE_F_ADOPTED); }
 static const char *cfg_system_id(void) { return node_config()->system_id; }
 static const uint8_t *cfg_key(void) { return node_config()->key; }
 static int8_t cfg_rssi_min(void) { return node_config()->scan_rssi_min; }
@@ -63,10 +63,11 @@ static bool cfg_adopt(const char *system_id, const uint8_t key[JCL_RPC_KEY_LEN],
     c = *node_config();
     snprintf(c.system_id, sizeof(c.system_id), "%s", system_id);
     memcpy(c.key, key, NODE_KEY_LEN);
-    c.adopted = true;
+    c.flags |= NODE_F_ADOPTED;
     if (node_config_save(&c) != ESP_OK) {
         return false;
     }
+    jcl_status_set(JCL_ST_ADOPTED);
     jcl_ble_apply();
     /* MQTT topics contain the system id; they're built at boot. */
     *reboot = c.mqtt_uri[0] != '\0';
@@ -83,10 +84,19 @@ static void rpc_info(jw_t *w)
     jw_kstr(w,  "name",      node_config()->name);
 }
 
+void app_status_from_config(void)
+{
+    const node_config_t *c = node_config();
+    jcl_status_put(JCL_ST_ADOPTED, c->flags & NODE_F_ADOPTED);
+    jcl_status_put(BT_ST_BEACON_ONLY, c->role == BLETRACK_ROLE_BEACON);
+    jcl_status_put(BT_ST_SCANNING, c->role == BLETRACK_ROLE_SCANNER);
+}
+
 static bool m_stats(jcl_rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
 {
     char ip[16];
     jcl_wifi_ip(ip, sizeof(ip));
+    jw_kint(w,  "st",             jcl_status());
     jw_kint(w,  "up",             esp_timer_get_time() / 1000000);
     jw_kint(w,  "heap",           esp_get_free_heap_size());
     jw_kint(w,  "heap_min",       esp_get_minimum_free_heap_size());
@@ -99,6 +109,15 @@ static bool m_stats(jcl_rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     jw_kint(w,  "tracked",        g_stats.tracked);
     jw_kint(w,  "reports_sent",   g_stats.reports_sent);
     jw_kint(w,  "reports_failed", g_stats.reports_failed);
+    /* least free stack ever, per task (bytes): sizes stacks from measurements */
+    static const char *const tasks[] = { "rpc", "ui", "ota", "osc", "report", "mqtt_task", "nimble_host", "tiT", "wifi" };
+    jw_key(w, "stack_free");
+    jw_obj(w);
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); i++) {
+        TaskHandle_t h = xTaskGetHandle(tasks[i]);
+        if (h) jw_kint(w, tasks[i], uxTaskGetStackHighWaterMark(h));
+    }
+    jw_obj_end(w);
     return true;
 }
 
@@ -118,6 +137,7 @@ static int build_status(char *buf, size_t cap)
     jw_init(&w, buf, cap);
     jw_obj(&w);
     jw_kbool(&w, "online", true);
+    jw_kint(&w, "st", jcl_status());
     jw_kstr(&w, "name", c->name);
     jw_kstr(&w, "fw", esp_app_get_description()->version);
     jw_kstr(&w, "chip", CONFIG_IDF_TARGET);
@@ -154,13 +174,6 @@ static bool ng_load(void *b) { return node_config_net_good(b); }
 static void ng_save(const void *b) { node_config_net_set_good(b); }
 static void ng_restore(const void *b) { node_config_net_restore(b); }
 static const char *ng_describe(const void *b) { return ((const node_net_t *)b)->ssid; }
-
-static void ui_conn(jcl_ui_conn_t *c)
-{
-    c->adopted = node_config()->adopted;
-    c->wifi = jcl_wifi_connected();
-    c->server = jcl_mqtt_session_connected();
-}
 
 /* ---- configs (static: the libraries keep pointers) --------------------- */
 
@@ -209,7 +222,6 @@ static const jcl_ui_display_t k_oled = {
 
 static jcl_ui_cfg_t s_ui = {
     .button_gpio = -1,
-    .conn = ui_conn,
     .n_pages = STATUS_PAGES,
     .page = status_page,
     .name = cfg_name,
@@ -233,7 +245,7 @@ static void ui_init(void)
         s_ui.led = jcl_status_led_set;
     }
 #if CONFIG_JCL_DISPLAY_RM67162
-    jcl_rm67162_flip(c->display_flip);
+    jcl_rm67162_flip(c->flags & NODE_F_FLIP);
     const jcl_rm67162_cfg_t lcd = { .cs = JCL_BOARD_LCD_CS, .clk = JCL_BOARD_LCD_CLK, .d0 = JCL_BOARD_LCD_D0,
                                     .d1 = JCL_BOARD_LCD_D1, .d2 = JCL_BOARD_LCD_D2, .d3 = JCL_BOARD_LCD_D3,
                                     .rst = JCL_BOARD_LCD_RST };
@@ -248,7 +260,7 @@ static void ui_init(void)
 #endif
 #if CONFIG_JCL_OLED_SSD1306
     if (jcl_ssd1306_init(jcl_board_i2c_bus(), CONFIG_JCL_OLED_ADDR)) {
-        jcl_ssd1306_flip(c->display_flip);
+        jcl_ssd1306_flip(c->flags & NODE_F_FLIP);
         jcl_board_add_caps(JCL_BOARD_CAP_SCREEN | JCL_BOARD_CAP_OLED);
         s_ui.displays[s_ui.n_displays++] = &k_oled;
     }
@@ -303,6 +315,7 @@ static void report_task(void *arg)
         g_stats.tracked = st.tracked;
 
         jcl_mqtt_session_tick(); /* settings snapshot after changes */
+        beacon_update_flags();   /* status low byte changed (link, OTA, ...) */
         if (jcl_wifi_connected() && (jcl_mqtt_session_connected() || !node_config()->mqtt_uri[0])) {
             jcl_netguard_on_online(); /* this network config works: keep it as the fallback */
         }
@@ -334,6 +347,7 @@ void app_main(void)
     ESP_ERROR_CHECK(node_config_init());
     const node_config_t *c = node_config();
     ESP_LOGI(TAG, "bletrack node %s (%s)", node_id(), c->name);
+    app_status_from_config();
 
     jcl_board_init();
     app_settings_init();

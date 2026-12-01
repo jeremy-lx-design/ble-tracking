@@ -16,7 +16,8 @@
 #include "node_config.h"
 #include "jcl_no_heap.h"
 
-_Static_assert(sizeof(node_config_t) <= JCL_SETTINGS_STORE_MAX, "raise JCL_SETTINGS_STORE_MAX");
+_Static_assert(sizeof(node_config_t) <= JCL_SETTINGS_STORE_MAX, "raise CONFIG_JCL_SETTINGS_STORE_MAX");
+_Static_assert(sizeof(node_config_t) == 560, "node_config_t changed size: update CONFIG_JCL_SETTINGS_STORE_MAX");
 
 static const char *const k_roles[] = { "Scanner + beacon", "Beacon only" };
 
@@ -46,7 +47,7 @@ static const jcl_setting_t k_settings[] = {
       .apply = SETA_STATUS, JCL_SET_FIELD(node_config_t, pos_mm[2]) },
 
     { .key = "net.custom", .label = "Own network (not synced)", .group = "Network", .type = JCL_SET_BOOL,
-      .min = 0, .max = 1, JCL_SET_FIELD(node_config_t, net_custom) },
+      .min = 0, .max = 1, JCL_SET_FLAG(node_config_t, flags, NODE_F_NET_CUSTOM) },
     { .key = "wifi.ssid", .label = "Wi-Fi network", .group = "Network", .type = JCL_SET_STR,
       .flags = JCL_SETF_NO_LOCAL, .apply = JCL_SETA_REBOOT, JCL_SET_STRF(node_config_t, wifi_ssid) },
     { .key = "wifi.pass", .label = "Wi-Fi password", .group = "Network", .type = JCL_SET_STR,
@@ -67,7 +68,7 @@ static const jcl_setting_t k_settings[] = {
       .flags = JCL_SETF_NO_LOCAL, .apply = JCL_SETA_REBOOT, JCL_SET_STRF(node_config_t, mqtt_prefix) },
 
     { .key = "scan.active", .label = "Active scan", .group = "Scanning", .type = JCL_SET_BOOL,
-      .min = 0, .max = 1, .flags = JCL_SETF_LAN, .apply = SETA_BLE, JCL_SET_FIELD(node_config_t, scan_active) },
+      .min = 0, .max = 1, .flags = JCL_SETF_LAN, .apply = SETA_BLE, JCL_SET_FLAG(node_config_t, flags, NODE_F_SCAN_ACTIVE) },
     { .key = "scan.interval_ms", .label = "Scan interval", .group = "Scanning", .unit = "ms",
       .type = JCL_SET_INT, .min = 10, .max = 10240, .step = 10, .flags = JCL_SETF_LAN, .apply = SETA_BLE,
       JCL_SET_FIELD(node_config_t, scan_interval_ms), JCL_SET_PRESETS(p_scan_ms) },
@@ -92,7 +93,7 @@ static const jcl_setting_t k_settings[] = {
       .apply = SETA_BLE | SETA_STATUS, JCL_SET_FIELD(node_config_t, beacon_tx_1m_dbm) },
 
     { .key = "led", .label = "Status LED", .group = "Display", .type = JCL_SET_BOOL, .min = 0,
-      .max = 1, .flags = JCL_SETF_LAN, JCL_SET_FIELD(node_config_t, led_enabled) },
+      .max = 1, .flags = JCL_SETF_LAN, JCL_SET_FLAG(node_config_t, flags, NODE_F_LED) },
     { .key = "display.brightness", .label = "Brightness", .group = "Display", .unit = "%",
       .type = JCL_SET_INT, .min = 1, .max = 100, .step = 5, .flags = JCL_SETF_LAN | JCL_SETF_DISPLAY,
       JCL_SET_FIELD(node_config_t, display_brightness), JCL_SET_PRESETS(p_bright) },
@@ -101,7 +102,7 @@ static const jcl_setting_t k_settings[] = {
       JCL_SET_FIELD(node_config_t, display_timeout_s), JCL_SET_PRESETS(p_timeout),
       .zero_label = "Never" },
     { .key = "display.flip", .label = "Upside down", .group = "Display", .type = JCL_SET_BOOL,
-      .min = 0, .max = 1, .flags = JCL_SETF_LAN | JCL_SETF_DISPLAY, JCL_SET_FIELD(node_config_t, display_flip) },
+      .min = 0, .max = 1, .flags = JCL_SETF_LAN | JCL_SETF_DISPLAY, JCL_SET_FLAG(node_config_t, flags, NODE_F_FLIP) },
 
     { .key = "osc.port", .label = "OSC port (0 = off)", .group = "Connectors", .type = JCL_SET_INT,
       .min = 0, .max = 65535, .step = 1, .apply = JCL_SETA_REBOOT, JCL_SET_FIELD(node_config_t, osc_port), JCL_SET_PRESETS(p_osc),

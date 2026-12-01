@@ -73,11 +73,11 @@ void report_add(const jcl_scan_entry_t *e, void *ctx)
     jw_key(w, "r");
     jw_fixed(w, mean10, 1);
     jw_kint(w, "rmax", e->rssi_max);
-    if (e->rsp_changed) {
+    if (jcl_scan_rsp_changed(e)) {
         jw_key(w, "rsp");
         jw_hex(w, e->rsp, e->rsp_len);
     }
-    if (e->adv_changed) {
+    if (jcl_scan_adv_changed(e)) {
         jw_key(w, "adv");
         jw_hex(w, e->adv, e->adv_len);
     }

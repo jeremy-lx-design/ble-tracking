@@ -16,7 +16,7 @@
 #include "node_config.h"
 #include "jcl_no_heap.h"
 
-static uint8_t s_beacon_flags;
+static uint8_t s_beacon_flags; /* status low byte last advertised */
 
 static int build_adv(uint8_t *buf, size_t cap)
 {
@@ -32,7 +32,7 @@ static int build_adv(uint8_t *buf, size_t cap)
         .company = BLETRACK_COMPANY_ID,
         .magic = { BLETRACK_MAGIC_0, BLETRACK_MAGIC_1 },
         .version = BLETRACK_PROTO_VERSION,
-        .flags = s_beacon_flags | (cfg->adopted ? BLETRACK_FLAG_ADOPTED : 0),
+        .flags = s_beacon_flags,
         .tx_1m_dbm = cfg->beacon_tx_1m_dbm,
         .role = cfg->role,
     };
@@ -66,11 +66,10 @@ static int build_scan_rsp(uint8_t *buf, size_t cap)
     return 18;
 }
 
-/* Refresh the wifi/mqtt bits in the beacon. */
+/* The beacon carries the low byte of the status register; refresh it when that changes. */
 void beacon_update_flags(void)
 {
-    uint8_t flags = (jcl_wifi_connected() ? BLETRACK_FLAG_WIFI : 0) |
-                    (jcl_mqtt_session_connected() ? BLETRACK_FLAG_MQTT : 0);
+    uint8_t flags = (uint8_t)(jcl_status() & JCL_ST_BEACON_MASK);
     if (flags == s_beacon_flags) {
         return;
     }
@@ -96,10 +95,11 @@ static int tx_dbm(void)
 static void scan(jcl_ble_scan_t *p)
 {
     const node_config_t *c = node_config();
+    app_status_from_config();
     p->enabled = c->role == BLETRACK_ROLE_SCANNER;
     p->interval_ms = c->scan_interval_ms;
     p->window_ms = c->scan_window_ms;
-    p->active = c->scan_active;
+    p->active = c->flags & NODE_F_SCAN_ACTIVE;
 }
 
 const jcl_ble_cfg_t g_ble_cfg = {

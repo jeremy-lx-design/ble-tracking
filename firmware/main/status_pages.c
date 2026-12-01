@@ -26,21 +26,28 @@ static void uptime(char *buf, int cap)
     else snprintf(buf, cap, "%lld min", s / 60);
 }
 
+static inline void corner(jcl_view_t *v, const char *text, uint8_t level)
+{
+    snprintf(v->corner, sizeof(v->corner), "%s", text);
+    v->corner_level = level;
+}
+
 void status_page(int page, jcl_view_t *v)
 {
-    const node_config_t *c = node_config();
-    bool wifi = jcl_wifi_connected(), mqtt = jcl_mqtt_session_connected();
+    const node_config_t *c    = node_config();
+    uint32_t             st   = jcl_status();
+    bool                 wifi = st & JCL_ST_WIFI, mqtt = st & JCL_ST_SERVER;
     snprintf(v->title, sizeof(v->title), "%s", c->name);
-    if (!c->adopted) { snprintf(v->corner, sizeof(v->corner), "not adopted"); v->corner_level = JCL_LVL_WARN; }
-    else if (!wifi) { snprintf(v->corner, sizeof(v->corner), "no Wi-Fi"); v->corner_level = JCL_LVL_BAD; }
-    else if (!mqtt) { snprintf(v->corner, sizeof(v->corner), "no server"); v->corner_level = JCL_LVL_WARN; }
-    else { snprintf(v->corner, sizeof(v->corner), "online"); v->corner_level = JCL_LVL_OK; }
+    if (!(st & JCL_ST_ADOPTED)) corner(v, "not adopted", JCL_LVL_WARN);
+    else if (!wifi)             corner(v, "no Wi-Fi", JCL_LVL_BAD);
+    else if (!mqtt)             corner(v, "no server", JCL_LVL_WARN);
+    else                        corner(v, "online", JCL_LVL_OK);
     jcl_view_row_t *r;
     char ip[20];
     switch (page) {
     case 0:
         r = jcl_view_add(v, "Wi-Fi", JCL_ROW_INFO);
-        if (jcl_netguard_trial_left_s() > 0 && !(wifi && mqtt)) {
+        if ((st & JCL_ST_NET_TRIAL) && !(wifi && mqtt)) {
             snprintf(r->value, sizeof(r->value), "New settings, revert in %d s", jcl_netguard_trial_left_s());
             r->level = JCL_LVL_WARN;
         } else if (wifi) snprintf(r->value, sizeof(r->value), "Connected, %d dBm", jcl_wifi_rssi());
@@ -50,7 +57,7 @@ void status_page(int page, jcl_view_t *v)
         snprintf(r->value, sizeof(r->value), "%s", mqtt ? "Connected" : c->mqtt_uri[0] ? "Offline" : "Not set up");
         if (!mqtt) r->level = JCL_LVL_WARN;
         r = jcl_view_add(v, "System", JCL_ROW_INFO);
-        if (c->adopted) snprintf(r->value, sizeof(r->value), "%s", c->system_id);
+        if (st & JCL_ST_ADOPTED) snprintf(r->value, sizeof(r->value), "%s", c->system_id);
         else { snprintf(r->value, sizeof(r->value), "Adopt it in the app"); r->level = JCL_LVL_WARN; }
         r = jcl_view_add(v, "Radio", JCL_ROW_INFO);
         snprintf(r->value, sizeof(r->value), "%lu adv/s, %u devices", (unsigned long)g_stats.adv_per_s, g_stats.devices);
