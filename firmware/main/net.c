@@ -68,6 +68,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_connected = false;
         if (was) {
             ESP_LOGW(TAG, "disconnected, reason %d", d->reason);
+        } else {
+            ESP_LOGW(TAG, "connect failed, reason %d, retry in %lu ms", d->reason,
+                     (unsigned long)s_backoff_ms);
         }
         net_update_beacon();
         if (!s_hold && have_ssid()) {
