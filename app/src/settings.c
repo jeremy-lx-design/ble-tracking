@@ -11,24 +11,21 @@
 #ifdef _WIN32
 #include <direct.h>
 #define MKDIR(p) _mkdir(p)
-#define SEP "\\"
+#define SEP      "\\"
 #else
 #include <sys/stat.h>
 #define MKDIR(p) mkdir((p), 0700)
-#define SEP "/"
+#define SEP      "/"
 #endif
 
-
-static void get(const cJSON *o, const char *k, char *dst, size_t cap)
-{
+static void get(const cJSON *o, const char *k, char *dst, size_t cap) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
     if (cJSON_IsString(v)) {
         snprintf(dst, cap, "%s", v->valuestring);
     }
 }
 
-void settings_load(settings_t *s)
-{
+void settings_load(settings_t *s) {
     memset(s, 0, sizeof(*s));
     snprintf(s->prefix, sizeof(s->prefix), "bletrack");
     char path[512];
@@ -37,10 +34,10 @@ void settings_load(settings_t *s)
     if (!f) {
         return;
     }
-    char buf[4096];
+    char   buf[4096];
     size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
-    buf[n] = '\0';
+    buf[n]   = '\0';
     cJSON *o = cJSON_Parse(buf);
     if (!o) {
         return;
@@ -53,15 +50,14 @@ void settings_load(settings_t *s)
     get(o, "firmware", s->firmware, sizeof(s->firmware));
     s->autoconnect = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "autoconnect"));
     const cJSON *e;
-    cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(o, "tracked"))
-    {
+    cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(o, "tracked")) {
         if (s->n_tracked >= MAX_TRACKED) break;
         tracked_t *t = &s->tracked[s->n_tracked];
         memset(t, 0, sizeof(*t));
         get(e, "addr", t->addr, sizeof(t->addr));
         get(e, "label", t->label, sizeof(t->label));
         const cJSON *p = cJSON_GetObjectItemCaseSensitive(e, "pos");
-        t->anchor = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(e, "anchor"));
+        t->anchor      = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(e, "anchor"));
         if (cJSON_GetArraySize(p) == 3) {
             t->has_pos = true;
             for (int k = 0; k < 3; k++) t->pos[k] = cJSON_GetArrayItem(p, k)->valuedouble;
@@ -74,8 +70,7 @@ void settings_load(settings_t *s)
     cJSON_Delete(o);
 }
 
-void settings_save(const settings_t *s)
-{
+void settings_save(const settings_t *s) {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "broker", s->broker);
     cJSON_AddStringToObject(o, "mqtt_user", s->mqtt_user);
@@ -87,7 +82,7 @@ void settings_save(const settings_t *s)
     cJSON *tr = cJSON_AddArrayToObject(o, "tracked");
     for (int i = 0; i < s->n_tracked; i++) {
         const tracked_t *t = &s->tracked[i];
-        cJSON *e = cJSON_CreateObject();
+        cJSON           *e = cJSON_CreateObject();
         cJSON_AddStringToObject(e, "addr", t->addr);
         cJSON_AddStringToObject(e, "label", t->label);
         if (t->has_pos) {
@@ -109,16 +104,14 @@ void settings_save(const settings_t *s)
     cJSON_free(txt);
 }
 
-tracked_t *settings_tracked(settings_t *s, const char *addr)
-{
+tracked_t *settings_tracked(settings_t *s, const char *addr) {
     for (int i = 0; i < s->n_tracked; i++) {
         if (strcmp(s->tracked[i].addr, addr) == 0) return &s->tracked[i];
     }
     return NULL;
 }
 
-tracked_t *settings_track(settings_t *s, const char *addr)
-{
+tracked_t *settings_track(settings_t *s, const char *addr) {
     tracked_t *t = settings_tracked(s, addr);
     if (t || s->n_tracked >= MAX_TRACKED) return t;
     t = &s->tracked[s->n_tracked++];
@@ -128,8 +121,7 @@ tracked_t *settings_track(settings_t *s, const char *addr)
     return t;
 }
 
-void settings_untrack(settings_t *s, const char *addr)
-{
+void settings_untrack(settings_t *s, const char *addr) {
     for (int i = 0; i < s->n_tracked; i++) {
         if (strcmp(s->tracked[i].addr, addr) == 0) {
             memmove(&s->tracked[i], &s->tracked[i + 1], sizeof(tracked_t) * (size_t)(s->n_tracked - i - 1));

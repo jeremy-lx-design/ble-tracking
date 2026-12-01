@@ -13,14 +13,13 @@ typedef struct {
     ui_t        *ui;
 } app_t;
 
-static void app_init(void *user)
-{
+static void app_init(void *user) {
     app_t *a = user;
     if (!jcl_system_load_or_create(&a->sys, a->err, sizeof(a->err))) {
         /* Still usable for scanning; adoption/auth will fail. */
         fprintf(stderr, "system: %s\n", a->err);
     }
-    a->ble = blelink_open();
+    a->ble             = blelink_open();
     const char *banner = NULL;
     static char banner_buf[300];
     if (!a->ble) {
@@ -32,32 +31,27 @@ static void app_init(void *user)
     a->ui = ui_create(a->ble, &a->sys, banner);
 }
 
-static void app_frame(void *user, double now)
-{
-    ui_frame(((app_t *)user)->ui, now);
-}
+static void app_frame(void *user, double now) { ui_frame(((app_t *)user)->ui, now); }
 
-static void app_shutdown(void *user)
-{
+static void app_shutdown(void *user) {
     app_t *a = user;
     ui_destroy(a->ui);
     blelink_close(a->ble);
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
     jcl_paths_set_app("bletrack");
-    static app_t app;
+    static app_t     app;
     jcl_deskui_cfg_t cfg = {
-        .title = "bletrack",
-        .width = 1100,
-        .height = 720,
-        .init = app_init,
-        .frame = app_frame,
+        .title    = "bletrack",
+        .width    = 1100,
+        .height   = 720,
+        .init     = app_init,
+        .frame    = app_frame,
         .shutdown = app_shutdown,
-        .user = &app,
+        .user     = &app,
     };
     return jcl_deskui_run(&cfg);
 }

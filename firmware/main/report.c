@@ -9,8 +9,7 @@
 /* Closing: ],"end":true} */
 #define TAIL_MAX  16
 
-static void open_part(report_t *r)
-{
+static void open_part(report_t *r) {
     jw_init(&r->w, r->buf, r->cap);
     jw_obj(&r->w);
     jw_kint(&r->w, "v", BLETRACK_REPORT_VERSION);
@@ -22,49 +21,44 @@ static void open_part(report_t *r)
     r->in_part = 0;
 }
 
-static void close_part(report_t *r, bool last)
-{
+static void close_part(report_t *r, bool last) {
     jw_arr_end(&r->w);
     if (last) {
         jw_kbool(&r->w, "end", true);
     }
     jw_obj_end(&r->w);
-    if (r->w.err || !r->publish(r->buf, r->w.len)) {
+    if (jw_failed(&r->w) || !r->publish(r->buf, r->w.len)) {
         r->parts_failed++;
     }
     r->part++;
 }
 
-void report_begin(report_t *r, char *buf, size_t cap, report_publish_fn publish,
-                  int64_t t_ms, uint32_t window_ms)
-{
-    r->buf = buf;
-    r->cap = cap;
-    r->publish = publish;
-    r->t_ms = t_ms;
-    r->window_ms = window_ms;
-    r->part = 0;
+void report_begin(report_t *r, char *buf, size_t cap, report_publish_fn publish, int64_t t_ms, uint32_t window_ms) {
+    r->buf          = buf;
+    r->cap          = cap;
+    r->publish      = publish;
+    r->t_ms         = t_ms;
+    r->window_ms    = window_ms;
+    r->part         = 0;
     r->parts_failed = 0;
     open_part(r);
 }
 
-void report_add(const jcl_scan_entry_t *e, void *ctx)
-{
+void report_add(const jcl_scan_entry_t *e, void *ctx) {
     report_t *r = ctx;
     if (r->in_part > 0 && jw_room(&r->w) < ENTRY_MAX + TAIL_MAX) {
         close_part(r, false);
         open_part(r);
     }
 
-    const uint8_t *a = e->addr;
+    const uint8_t *a      = e->addr;
     /* NimBLE stores the address little endian; send MSB first. */
-    uint8_t msb[6] = { a[5], a[4], a[3], a[2], a[1], a[0] };
+    uint8_t        msb[6] = {a[5], a[4], a[3], a[2], a[1], a[0]};
     /* Mean RSSI in tenths of a dB, rounded half away from zero. */
-    int32_t sum10 = e->rssi_sum * 10;
-    int32_t mean10 = sum10 >= 0 ? (sum10 + e->count / 2) / e->count
-                                : (sum10 - e->count / 2) / e->count;
+    int32_t        sum10  = e->rssi_sum * 10;
+    int32_t        mean10 = sum10 >= 0 ? (sum10 + e->count / 2) / e->count : (sum10 - e->count / 2) / e->count;
 
-    jw_t *w = &r->w;
+    jw_t          *w      = &r->w;
     jw_obj(w);
     jw_key(w, "a");
     jw_hex(w, msb, 6);
@@ -85,8 +79,7 @@ void report_add(const jcl_scan_entry_t *e, void *ctx)
     r->in_part++;
 }
 
-int report_end(report_t *r)
-{
+int report_end(report_t *r) {
     close_part(r, true);
     return r->parts_failed;
 }

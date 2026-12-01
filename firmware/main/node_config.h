@@ -30,22 +30,22 @@
 /* Largest fields first: no padding inside the struct. */
 typedef struct {
     uint32_t version;
-    int32_t  pos_mm[3];                  /* x/y/z in the floorplan frame, millimeters */
+    int32_t  pos_mm[3]; /* x/y/z in the floorplan frame, millimeters */
 
     uint16_t scan_interval_ms;
     uint16_t scan_window_ms;
     uint16_t report_period_ms;
     uint16_t beacon_interval_ms;
-    uint16_t display_timeout_s;          /* 0 = always on */
-    uint16_t osc_port;                   /* 0 = OSC off   */
+    uint16_t display_timeout_s; /* 0 = always on */
+    uint16_t osc_port;          /* 0 = OSC off   */
 
-    uint8_t  flags;                      /* NODE_F_*                    */
-    uint8_t  role;                       /* enum bletrack_role          */
-    int8_t   wifi_tx_dbm;                /* max Wi-Fi TX power, 2..20   */
+    uint8_t  flags;             /* NODE_F_*                    */
+    uint8_t  role;              /* enum bletrack_role          */
+    int8_t   wifi_tx_dbm;       /* max Wi-Fi TX power, 2..20   */
     int8_t   scan_rssi_min;
     int8_t   beacon_tx_dbm;
     int8_t   beacon_tx_1m_dbm;
-    uint8_t  display_brightness;         /* %                           */
+    uint8_t  display_brightness; /* %                           */
 
     char     name[NODE_NAME_MAX];
     char     system_id[NODE_SYSID_MAX];
@@ -62,18 +62,18 @@ typedef struct {
 #define NODE_CONFIG_VERSION 6
 
 /* Load from NVS (or defaults). Must be called once at boot. */
-esp_err_t node_config_init(void);
+esp_err_t            node_config_init(void);
 
 /* Current config. Read-only; use node_config_save() after editing a copy. */
 const node_config_t *node_config(void);
 
-static inline bool node_flag(uint8_t f) { return node_config()->flags & f; }
+static inline bool   node_flag(uint8_t f) { return node_config()->flags & f; }
 
 /* Replace and persist the config (thread-safe). */
-esp_err_t node_config_save(const node_config_t *cfg);
+esp_err_t            node_config_save(const node_config_t *cfg);
 
 /* Erase config and key, back to defaults. */
-esp_err_t node_config_factory_reset(void);
+esp_err_t            node_config_factory_reset(void);
 
 /* Network part of the config (what a bad push could break). Zero-padded: memcmp-able. */
 typedef struct {
@@ -86,12 +86,12 @@ typedef struct {
     char ntp[NODE_HOST_MAX];
 } node_net_t;
 
-void node_config_net_get(node_net_t *out);
+void        node_config_net_get(node_net_t *out);
 /* Last network config that reached the server; false if none yet. */
-bool node_config_net_good(node_net_t *out);
-void node_config_net_set_good(const node_net_t *n);
+bool        node_config_net_good(node_net_t *out);
+void        node_config_net_set_good(const node_net_t *n);
 /* Put n back into the config and persist. */
-esp_err_t node_config_net_restore(const node_net_t *n);
+esp_err_t   node_config_net_restore(const node_net_t *n);
 
 /* 12 hex chars, lowercase, of the BT MAC. */
 const char *node_id(void);
