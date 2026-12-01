@@ -1,0 +1,185 @@
+#include "system.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#include <direct.h>
+#define MKDIR(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#define MKDIR(p) mkdir((p), 0700)
+#if defined(__APPLE__)
+#include <stdlib.h> /* arc4random_buf */
+#else
+#include <sys/random.h>
+#endif
+#endif
+
+bool os_random(void *buf, int n)
+{
+#ifdef _WIN32
+    return BCryptGenRandom(NULL, buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__APPLE__)
+    arc4random_buf(buf, (size_t)n);
+    return true;
+#else
+    return getrandom(buf, (size_t)n, 0) == n;
+#endif
+}
+
+static void config_dir(char *out, size_t cap)
+{
+#ifdef _WIN32
+    const char *base = getenv("APPDATA");
+    snprintf(out, cap, "%s\\bletrack", base ? base : ".");
+#elif defined(__APPLE__)
+    const char *home = getenv("HOME");
+    snprintf(out, cap, "%s/Library/Application Support/bletrack", home ? home : ".");
+#else
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && xdg[0]) {
+        snprintf(out, cap, "%s/bletrack", xdg);
+    } else {
+        snprintf(out, cap, "%s/.config/bletrack", home ? home : ".");
+    }
+#endif
+}
+
+void system_key_hex(const bt_system_t *s, char out[2 * SYSTEM_KEY_LEN + 1])
+{
+    static const char h[] = "0123456789abcdef";
+    for (int i = 0; i < SYSTEM_KEY_LEN; i++) {
+        out[2 * i] = h[s->key[i] >> 4];
+        out[2 * i + 1] = h[s->key[i] & 0xf];
+    }
+    out[2 * SYSTEM_KEY_LEN] = '\0';
+}
+
+static bool parse_key(const char *hex, uint8_t *key)
+{
+    if (!hex || strlen(hex) != 2 * SYSTEM_KEY_LEN) {
+        return false;
+    }
+    for (int i = 0; i < SYSTEM_KEY_LEN; i++) {
+        unsigned v;
+        if (sscanf(hex + 2 * i, "%2x", &v) != 1) {
+            return false;
+        }
+        key[i] = (uint8_t)v;
+    }
+    return true;
+}
+
+static bool valid_id(const char *id)
+{
+    size_t n = strlen(id);
+    if (n == 0 || n >= SYSTEM_ID_MAX) {
+        return false;
+    }
+    for (const char *p = id; *p; p++) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') || *p == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool save(bt_system_t *s, char *msg, int cap)
+{
+    char dir[480];
+    config_dir(dir, sizeof(dir));
+    MKDIR(dir); /* ok if it exists */
+
+    char hex[2 * SYSTEM_KEY_LEN + 1];
+    system_key_hex(s, hex);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "system_id", s->id);
+    cJSON_AddStringToObject(o, "key", hex);
+    char *txt = cJSON_Print(o);
+    cJSON_Delete(o);
+
+    FILE *f = fopen(s->path, "wb");
+    if (!f) {
+        snprintf(msg, cap, "can't write %s: %s", s->path, strerror(errno));
+        cJSON_free(txt);
+        return false;
+    }
+    fputs(txt, f);
+    fclose(f);
+    cJSON_free(txt);
+#ifndef _WIN32
+    chmod(s->path, 0600); /* contains the system key */
+#endif
+    return true;
+}
+
+bool system_load_or_create(bt_system_t *s, char *msg, int cap)
+{
+    char dir[480];
+    config_dir(dir, sizeof(dir));
+#ifdef _WIN32
+    snprintf(s->path, sizeof(s->path), "%s\\system.json", dir);
+#else
+    snprintf(s->path, sizeof(s->path), "%s/system.json", dir);
+#endif
+
+    FILE *f = fopen(s->path, "rb");
+    if (f) {
+        char buf[1024];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        cJSON *o = cJSON_Parse(buf);
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(o, "system_id");
+        const cJSON *key = cJSON_GetObjectItemCaseSensitive(o, "key");
+        bool ok = cJSON_IsString(id) && valid_id(id->valuestring) && cJSON_IsString(key) &&
+                  parse_key(key->valuestring, s->key);
+        if (ok) {
+            snprintf(s->id, sizeof(s->id), "%s", id->valuestring);
+        }
+        cJSON_Delete(o);
+        if (ok) {
+            return true;
+        }
+        snprintf(msg, cap, "%s is invalid; not overwriting it", s->path);
+        return false;
+    }
+
+    /* First run: new system. */
+    uint8_t rnd[3];
+    if (!os_random(rnd, sizeof(rnd)) || !os_random(s->key, SYSTEM_KEY_LEN)) {
+        snprintf(msg, cap, "no OS random source");
+        return false;
+    }
+    snprintf(s->id, sizeof(s->id), "sys-%02x%02x%02x", rnd[0], rnd[1], rnd[2]);
+    return save(s, msg, cap);
+}
+
+bool system_import(bt_system_t *s, const char *id, const char *key_hex, char *msg, int cap)
+{
+    bt_system_t n = *s;
+    if (!valid_id(id)) {
+        snprintf(msg, cap, "system id: 1-16 chars of [0-9a-z-]");
+        return false;
+    }
+    if (!parse_key(key_hex, n.key)) {
+        snprintf(msg, cap, "key: 64 hex characters");
+        return false;
+    }
+    snprintf(n.id, sizeof(n.id), "%s", id);
+    if (!save(&n, msg, cap)) {
+        return false;
+    }
+    *s = n;
+    return true;
+}

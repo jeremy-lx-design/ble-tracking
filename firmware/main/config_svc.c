@@ -257,7 +257,7 @@ static void send_message(uint16_t conn, const char *msg, size_t total)
     if (mtu < 23) {
         return; /* gone */
     }
-    size_t chunk = mtu - 3 - 1; /* ATT notify header + our frame header */
+    size_t chunk = BLETRACK_FRAME_SIZE(mtu) - 1; /* minus our frame header */
     size_t off = 0;
     uint8_t seq = 0;
 

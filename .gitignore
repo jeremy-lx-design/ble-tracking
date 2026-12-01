@@ -25,3 +25,4 @@ Thumbs.db
 
 firmware/sdkconfig
 firmware/dependencies.lock
+app/build/

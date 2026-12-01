@@ -25,8 +25,19 @@ enum bletrack_role {
     BLETRACK_ROLE_BEACON = 1,  /* beacon only (calibration point) */
 };
 
+#if defined(_MSC_VER)
+#define BLETRACK_PACK_BEGIN __pragma(pack(push, 1))
+#define BLETRACK_PACK_END   __pragma(pack(pop))
+#define BLETRACK_PACKED
+#else
+#define BLETRACK_PACK_BEGIN
+#define BLETRACK_PACK_END
+#define BLETRACK_PACKED     __attribute__((packed))
+#endif
+
 /* Manufacturer data payload, little endian, packed (8 bytes incl. company). */
-struct __attribute__((packed)) bletrack_beacon {
+BLETRACK_PACK_BEGIN
+struct BLETRACK_PACKED bletrack_beacon {
     uint16_t company;   /* BLETRACK_COMPANY_ID */
     uint8_t magic[2];   /* BLETRACK_MAGIC_0, BLETRACK_MAGIC_1 */
     uint8_t version;    /* BLETRACK_PROTO_VERSION */
@@ -34,6 +45,7 @@ struct __attribute__((packed)) bletrack_beacon {
     int8_t tx_1m_dbm;   /* measured RSSI at 1 m */
     uint8_t role;       /* enum bletrack_role */
 };
+BLETRACK_PACK_END
 
 /* ---- Config GATT service ----
  * Base UUID 0c42xxxx-b856-4883-b4ea-73cd84d48ed6.
@@ -56,6 +68,10 @@ struct __attribute__((packed)) bletrack_beacon {
 /* RPC framing: byte 0 = [final:1][seq:7], then payload chunk. */
 #define BLETRACK_FRAME_FINAL     0x80
 #define BLETRACK_FRAME_SEQ_MASK  0x7f
+/* An attribute value is at most 512 bytes (Core spec), whatever the MTU. */
+#define BLETRACK_FRAME_MAX       512
+/* Frame size (header + payload) for a negotiated ATT MTU. */
+#define BLETRACK_FRAME_SIZE(mtu) ((mtu) - 3 < BLETRACK_FRAME_MAX ? (mtu) - 3 : BLETRACK_FRAME_MAX)
 #define BLETRACK_RPC_MAX_REQ     1024   /* app -> node message */
 #define BLETRACK_RPC_MAX_RESP    2048   /* node -> app message */
 

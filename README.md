@@ -31,6 +31,41 @@ pressure, sound level, UWB ranging.
 | `floorplan/`  | Tools to build a floorplan, e.g. from a phone LiDAR scan     |
 | `data/`       | Local, untracked data (scans, floorplans, captures)          |
 
+## Building
+
+### Firmware
+
+ESP-IDF 5.5:
+
+```
+cd firmware
+idf.py set-target esp32c6   # or esp32s3
+idf.py build flash monitor
+```
+
+### Desktop app
+
+CMake 3.20+ and a C/C++ toolchain. Dependencies (GLFW, cimgui, cJSON) are
+fetched at configure time.
+
+```
+cd app
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+Windows needs Visual Studio 2022 (C++/WinRT, Windows SDK). Linux (BlueZ) and
+macOS (CoreBluetooth) BLE backends are not written yet.
+
+## Using it
+
+1. Flash a node. Its LED blinks blue (not adopted).
+2. Open the app. The node shows up under *Nearby nodes*; click it, then
+   *Adopt*. The first run of the app creates your system (id + key).
+3. *Network* tab: scan, pick your Wi-Fi, enter the password and your MQTT
+   broker, *Apply*. The node reboots and connects (LED dim green).
+4. Reports appear on `bletrack/<system>/node/<node>/report`.
+
 ## Coordinate system
 
 All positions are in meters in one 2D frame (`x`, `y`) with `z` up from the
