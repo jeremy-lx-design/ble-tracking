@@ -34,6 +34,8 @@ typedef struct {
     int         n_rooms;
     fp_point_t *points;
     int         n_points;
+    fp_point_t *nodes;       /* planned node positions (markers from the scene editor) */
+    int         n_nodes;
     double      min[2], max[2];  /* bounding box */
     bool        loaded;
 } floorplan_t;

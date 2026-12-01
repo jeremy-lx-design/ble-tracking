@@ -57,7 +57,10 @@ struct live {
     fwimage_t          fw;
     char               fw_msg[200];
     ota_xfer_t         ota[TRK_MAX_NODES];
+    char               place_msg[256];
 };
+
+static void send_node_positions(live_t *l);
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle / MQTT                                                    */
@@ -72,8 +75,8 @@ static void load_floorplan(live_t *l)
     if (!fp_load(&l->fp, l->set->floorplan, l->fp_msg, sizeof(l->fp_msg))) {
         return;
     }
-    snprintf(l->fp_msg, sizeof(l->fp_msg), "%d walls, %d rooms, %d points", l->fp.n_walls,
-             l->fp.n_rooms, l->fp.n_points);
+    snprintf(l->fp_msg, sizeof(l->fp_msg), "%d walls, %d calibration points, %d node markers", l->fp.n_walls,
+             l->fp.n_points, l->fp.n_nodes);
     l->view_init = false;
 }
 
@@ -318,6 +321,18 @@ void live_draw_connection(live_t *l)
     }
     if (l->fp_msg[0]) {
         igTextColored(l->fp.loaded ? V4(0.6, 0.6, 0.6, 1) : COL_BAD, "%s", l->fp_msg);
+    }
+    if (l->fp.n_nodes > 0) {
+        char lab[64];
+        snprintf(lab, sizeof(lab), "Send %d node positions", l->fp.n_nodes);
+        igBeginDisabled(!mqtt_connected(l->m));
+        if (igButton(lab, V2(0, 0))) send_node_positions(l);
+        igEndDisabled();
+        if (igIsItemHovered(0)) {
+            igSetTooltip("Set each node's position from the node markers placed in bletrack-scene.\n"
+                         "A marker matches a node by name (e.g. bletrack-babe) or id (ccba970bbabe).");
+        }
+        if (l->place_msg[0]) igTextWrapped("%s", l->place_msg);
     }
 }
 
@@ -899,4 +914,36 @@ bool live_draw_network(live_t *l, char out_id[13], char out_name[32])
         igTextColored(COL_BAD, "%s", l->fw_msg);
     }
     return clicked;
+}
+
+/* Push node marker positions from the floorplan to the matching nodes (signed RPC). */
+static void send_node_positions(live_t *l)
+{
+    int sent = 0;
+    char missing[160] = "";
+    for (int i = 0; i < l->fp.n_nodes; i++) {
+        const fp_point_t *m = &l->fp.nodes[i];
+        const trk_node_t *n = NULL;
+        for (int k = 0; k < l->trk.n_nodes && !n; k++) {
+            if (strcmp(l->trk.nodes[k].name, m->id) == 0 || strcmp(l->trk.nodes[k].id, m->id) == 0) {
+                n = &l->trk.nodes[k];
+            }
+        }
+        if (!n || !n->online) {
+            size_t len = strlen(missing);
+            snprintf(missing + len, sizeof(missing) - len, "%s%s", len ? ", " : "", m->id);
+            continue;
+        }
+        cJSON *p = cJSON_CreateObject();
+        cJSON *pos = cJSON_AddArrayToObject(p, "pos");
+        for (int k = 0; k < 3; k++) cJSON_AddItemToArray(pos, cJSON_CreateNumber(round(m->pos[k] * 1000) / 1000));
+        char *env = remote_envelope(l->sys, 900000 + i, "config.set", p, &l->last_ts);
+        char t[200];
+        snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
+        mqtt_publish(l->m, t, env, strlen(env), false);
+        cJSON_free(env);
+        sent++;
+    }
+    snprintf(l->place_msg, sizeof(l->place_msg), "sent %d%s%s%s", sent,
+             missing[0] ? "; no online node named: " : "", missing, sent ? " (nodes need remote management firmware)" : "");
 }

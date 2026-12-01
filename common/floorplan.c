@@ -14,6 +14,7 @@ void fp_free(floorplan_t *fp)
     free(fp->walls);
     free(fp->rooms);
     free(fp->points);
+    free(fp->nodes);
     memset(fp, 0, sizeof(*fp));
 }
 
@@ -122,6 +123,19 @@ bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap)
         snprintf(pt->id, sizeof(pt->id), "%s", cJSON_IsString(id) ? id->valuestring : "");
         grow(fp, pt->pos);
         fp->n_points++;
+    }
+    const cJSON *nodes = cJSON_GetObjectItemCaseSensitive(o, "nodes");
+    fp->nodes = calloc((size_t)cJSON_GetArraySize(nodes) + 1, sizeof(fp_point_t));
+    cJSON_ArrayForEach(e, nodes)
+    {
+        fp_point_t *pt = &fp->nodes[fp->n_nodes];
+        const cJSON *pos = cJSON_GetObjectItemCaseSensitive(e, "pos");
+        if (!get_xy(pos, pt->pos)) continue;
+        const cJSON *z = cJSON_GetArrayItem(pos, 2);
+        pt->pos[2] = cJSON_IsNumber(z) ? z->valuedouble : 0;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(e, "id");
+        snprintf(pt->id, sizeof(pt->id), "%s", cJSON_IsString(id) ? id->valuestring : "");
+        fp->n_nodes++;
     }
     cJSON_Delete(o);
 
