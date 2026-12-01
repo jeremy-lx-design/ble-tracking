@@ -10,11 +10,8 @@ typedef struct {
     uint8_t auth;   /* wifi_auth_mode_t */
 } net_ap_t;
 
-/* Init Wi-Fi station + SNTP. Connects if an SSID is configured. */
+/* Init Wi-Fi station + SNTP from the stored config (changes need a reboot). */
 void net_init(void);
-
-/* Re-read Wi-Fi / NTP settings from the config and reconnect. */
-void net_apply_config(void);
 
 bool net_connected(void);
 int8_t net_rssi(void);

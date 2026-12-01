@@ -5,6 +5,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "node_config.h"
+#include "no_heap.h"
 
 #define EVICT_AFTER_US (30LL * 1000 * 1000)
 
@@ -101,7 +102,7 @@ void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
     taskEXIT_CRITICAL(&s_lock);
 }
 
-int scanner_flush(scanner_entry_t *out, int max, scanner_stats_t *stats)
+int scanner_flush(scanner_cb_t cb, void *ctx, scanner_stats_t *stats)
 {
     int64_t now = esp_timer_get_time();
     int n = 0;
@@ -129,15 +130,19 @@ int scanner_flush(scanner_entry_t *out, int max, scanner_stats_t *stats)
             continue;
         }
         tracked++;
-        if (s->e.count > 0 && n < max) {
-            out[n] = s->e;
-            out[n].adv_changed = (s->cur_hash != s->sent_hash);
-            s->sent_hash = s->cur_hash;
-            n++;
-            s->e.count = 0;
-            s->e.rssi_sum = 0;
+        if (s->e.count == 0) {
+            taskEXIT_CRITICAL(&s_lock);
+            continue;
         }
+        scanner_entry_t copy = s->e;
+        copy.adv_changed = (s->cur_hash != s->sent_hash);
+        s->sent_hash = s->cur_hash;
+        s->e.count = 0;
+        s->e.rssi_sum = 0;
         taskEXIT_CRITICAL(&s_lock);
+
+        n++;
+        cb(&copy, ctx);
     }
 
     if (stats) {

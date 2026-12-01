@@ -56,7 +56,8 @@ struct __attribute__((packed)) bletrack_beacon {
 /* RPC framing: byte 0 = [final:1][seq:7], then payload chunk. */
 #define BLETRACK_FRAME_FINAL     0x80
 #define BLETRACK_FRAME_SEQ_MASK  0x7f
-#define BLETRACK_RPC_MAX_MSG     4096
+#define BLETRACK_RPC_MAX_REQ     1024   /* app -> node message */
+#define BLETRACK_RPC_MAX_RESP    2048   /* node -> app message */
 
 /* ---- MQTT ---- */
 

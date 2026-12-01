@@ -9,6 +9,7 @@ idf_component_register(
         "net.c"
         "reporter.c"
         "ui.c"
+        "json.c"
     INCLUDE_DIRS
         "."
         "../../proto"
@@ -23,6 +24,5 @@ idf_component_register(
         esp_app_format
         esp_driver_gpio
         mqtt
-        json
         mbedtls
 )

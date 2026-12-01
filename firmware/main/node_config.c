@@ -8,6 +8,7 @@
 #include "esp_mac.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "no_heap.h"
 
 static const char *TAG = "config";
 
@@ -15,6 +16,7 @@ static const char *TAG = "config";
 #define NVS_KEY "cfg"
 
 static node_config_t s_cfg;
+static nvs_handle_t s_nvs; /* opened once: nvs_open allocates */
 static char s_node_id[13];
 
 static void set_defaults(node_config_t *c)
@@ -54,16 +56,11 @@ esp_err_t node_config_init(void)
 
     set_defaults(&s_cfg);
 
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
-        ESP_LOGI(TAG, "no stored config, using defaults");
-        return ESP_OK;
-    }
+    ESP_ERROR_CHECK(nvs_open(NVS_NS, NVS_READWRITE, &s_nvs));
 
-    node_config_t stored;
+    static node_config_t stored; /* static: keeps ~500 B off the main stack */
     size_t len = sizeof(stored);
-    err = nvs_get_blob(h, NVS_KEY, &stored, &len);
-    nvs_close(h);
+    err = nvs_get_blob(s_nvs, NVS_KEY, &stored, &len);
 
     if (err == ESP_OK && len == sizeof(stored) && stored.version == NODE_CONFIG_VERSION) {
         s_cfg = stored;
@@ -82,16 +79,10 @@ const node_config_t *node_config(void)
 
 esp_err_t node_config_save(const node_config_t *cfg)
 {
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = nvs_set_blob(h, NVS_KEY, cfg, sizeof(*cfg));
+    esp_err_t err = nvs_set_blob(s_nvs, NVS_KEY, cfg, sizeof(*cfg));
     if (err == ESP_OK) {
-        err = nvs_commit(h);
+        err = nvs_commit(s_nvs);
     }
-    nvs_close(h);
     if (err == ESP_OK) {
         s_cfg = *cfg;
         s_cfg.version = NODE_CONFIG_VERSION;
@@ -101,12 +92,9 @@ esp_err_t node_config_save(const node_config_t *cfg)
 
 esp_err_t node_config_factory_reset(void)
 {
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    esp_err_t err = nvs_erase_all(s_nvs);
     if (err == ESP_OK) {
-        nvs_erase_all(h);
-        err = nvs_commit(h);
-        nvs_close(h);
+        err = nvs_commit(s_nvs);
     }
     set_defaults(&s_cfg);
     return err;

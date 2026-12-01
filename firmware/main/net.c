@@ -2,7 +2,6 @@
 
 #include <ctype.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ble.h"
@@ -17,19 +16,22 @@
 #include "freertos/semphr.h"
 #include "node_config.h"
 #include "reporter.h"
+#include "no_heap.h"
 
 static const char *TAG = "net";
 
 #define BACKOFF_MIN_MS 1000
 #define BACKOFF_MAX_MS 60000
+#define SCAN_MAX       20
 
-static esp_netif_t *s_netif;
-static esp_timer_handle_t s_reconnect_timer;
-static SemaphoreHandle_t s_lock;
-static volatile bool s_connected;
-static volatile bool s_hold;     /* suppress auto-reconnect (scan / reconfig) */
-static uint32_t s_backoff_ms = BACKOFF_MIN_MS;
-static bool s_sntp_started;
+static esp_netif_t        *s_netif;
+static esp_timer_handle_t  s_reconnect_timer;
+static SemaphoreHandle_t   s_lock;
+static StaticSemaphore_t   s_lock_buf;
+static volatile bool       s_connected;
+static volatile bool       s_hold;     /* suppress auto-reconnect during a scan */
+static uint32_t            s_backoff_ms = BACKOFF_MIN_MS;
+static wifi_ap_record_t    s_scan_recs[SCAN_MAX];
 
 static bool have_ssid(void)
 {
@@ -42,57 +44,18 @@ void net_update_beacon(void)
                          (reporter_connected() ? BLETRACK_FLAG_MQTT : 0));
 }
 
-static void set_hostname(void)
-{
-    char host[NODE_NAME_MAX];
-    const char *n = node_config()->name;
-    size_t j = 0;
-    for (size_t i = 0; n[i] && j < sizeof(host) - 1; i++) {
-        char c = n[i];
-        host[j++] = (isalnum((unsigned char)c) || c == '-') ? c : '-';
-    }
-    host[j] = '\0';
-    esp_netif_set_hostname(s_netif, host);
-}
-
 static void connect_now(void)
 {
     if (!have_ssid() || s_hold) {
         return;
     }
-    const node_config_t *c = node_config();
-    wifi_config_t wc = { 0 };
-    strncpy((char *)wc.sta.ssid, c->wifi_ssid, sizeof(wc.sta.ssid));
-    strncpy((char *)wc.sta.password, c->wifi_pass, sizeof(wc.sta.password));
-    wc.sta.threshold.authmode = c->wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    wc.sta.pmf_cfg.capable = true;
-    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    esp_wifi_set_config(WIFI_IF_STA, &wc);
-    set_hostname();
-    ESP_LOGI(TAG, "connecting to \"%s\"", c->wifi_ssid);
+    ESP_LOGI(TAG, "connecting to \"%s\"", node_config()->wifi_ssid);
     esp_wifi_connect();
 }
 
 static void reconnect_cb(void *arg)
 {
     connect_now();
-}
-
-static void start_sntp(void)
-{
-    const char *server = node_config()->ntp_server;
-    if (s_sntp_started) {
-        esp_netif_sntp_deinit();
-        s_sntp_started = false;
-    }
-    if (!server[0]) {
-        return;
-    }
-    esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
-    if (esp_netif_sntp_init(&sc) == ESP_OK) {
-        s_sntp_started = true;
-    }
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -121,9 +84,24 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+static void set_hostname(void)
+{
+    char host[NODE_NAME_MAX];
+    const char *n = node_config()->name;
+    size_t j = 0;
+    for (size_t i = 0; n[i] && j < sizeof(host) - 1; i++) {
+        char c = n[i];
+        host[j++] = (isalnum((unsigned char)c) || c == '-') ? c : '-';
+    }
+    host[j] = '\0';
+    esp_netif_set_hostname(s_netif, host);
+}
+
 void net_init(void)
 {
-    s_lock = xSemaphoreCreateMutex();
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+
+    /* Everything below allocates inside ESP-IDF, once, at boot. */
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_netif = esp_netif_create_default_wifi_sta();
@@ -137,25 +115,29 @@ void net_init(void)
     esp_timer_create_args_t ta = { .callback = reconnect_cb, .name = "wifi_reconnect" };
     ESP_ERROR_CHECK(esp_timer_create(&ta, &s_reconnect_timer));
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    const node_config_t *c = node_config();
+    if (have_ssid()) {
+        wifi_config_t wc = { 0 };
+        strncpy((char *)wc.sta.ssid, c->wifi_ssid, sizeof(wc.sta.ssid));
+        strncpy((char *)wc.sta.password, c->wifi_pass, sizeof(wc.sta.password));
+        wc.sta.threshold.authmode = c->wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        wc.sta.pmf_cfg.capable = true;
+        wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    } else {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    }
+    set_hostname();
     ESP_ERROR_CHECK(esp_wifi_start());
     /* Required for Wi-Fi / BLE coexistence. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
 
-    start_sntp();
-}
-
-void net_apply_config(void)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_hold = true;
-    esp_timer_stop(s_reconnect_timer);
-    esp_wifi_disconnect();
-    s_hold = false;
-    s_backoff_ms = BACKOFF_MIN_MS;
-    start_sntp();
-    connect_now();
-    xSemaphoreGive(s_lock);
+    if (c->ntp_server[0]) {
+        esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG(c->ntp_server);
+        esp_netif_sntp_init(&sc);
+    }
 }
 
 bool net_connected(void)
@@ -199,36 +181,31 @@ int net_scan(net_ap_t *out, int max)
     int n = 0;
     esp_err_t err = esp_wifi_scan_start(&sc, true);
     if (err == ESP_OK) {
-        uint16_t count = 0;
-        esp_wifi_scan_get_ap_num(&count);
-        wifi_ap_record_t *recs = calloc(count ? count : 1, sizeof(*recs));
-        if (recs) {
-            esp_wifi_scan_get_ap_records(&count, recs);
-            for (int i = 0; i < count && n < max; i++) {
-                if (!recs[i].ssid[0]) {
-                    continue;
-                }
-                /* De-duplicate SSIDs (mesh / multi-AP), keep strongest. */
-                bool dup = false;
-                for (int j = 0; j < n; j++) {
-                    if (strcmp(out[j].ssid, (char *)recs[i].ssid) == 0) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) {
-                    continue;
-                }
-                strncpy(out[n].ssid, (char *)recs[i].ssid, sizeof(out[n].ssid) - 1);
-                out[n].ssid[sizeof(out[n].ssid) - 1] = '\0';
-                out[n].rssi = recs[i].rssi;
-                out[n].channel = recs[i].primary;
-                out[n].auth = recs[i].authmode;
-                n++;
+        /* Copies up to SCAN_MAX records and frees the driver's list. */
+        uint16_t count = SCAN_MAX;
+        esp_wifi_scan_get_ap_records(&count, s_scan_recs);
+        for (int i = 0; i < count && n < max; i++) {
+            const char *ssid = (const char *)s_scan_recs[i].ssid;
+            if (!ssid[0]) {
+                continue;
             }
-            free(recs);
-        } else {
-            esp_wifi_clear_ap_list();
+            /* De-duplicate SSIDs (mesh / multi-AP), keep the strongest (first). */
+            bool dup = false;
+            for (int j = 0; j < n; j++) {
+                if (strcmp(out[j].ssid, ssid) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
+            strncpy(out[n].ssid, ssid, sizeof(out[n].ssid) - 1);
+            out[n].ssid[sizeof(out[n].ssid) - 1] = '\0';
+            out[n].rssi = s_scan_recs[i].rssi;
+            out[n].channel = s_scan_recs[i].primary;
+            out[n].auth = s_scan_recs[i].authmode;
+            n++;
         }
     } else {
         ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(err));

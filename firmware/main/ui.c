@@ -12,6 +12,7 @@
 #include "net.h"
 #include "node_config.h"
 #include "reporter.h"
+#include "no_heap.h"
 
 static const char *TAG = "ui";
 
@@ -20,9 +21,12 @@ static const char *TAG = "ui";
 #define FACTORY_RESET_MS   10000
 #define SHORT_PRESS_MAX_MS 1000
 #define BRIGHT             16 /* 0..255; dev kit LEDs are very bright */
+#define UI_STACK           3072
 
 static led_strip_handle_t s_led;
 static volatile int64_t s_identify_until_us;
+static StackType_t s_stack[UI_STACK];
+static StaticTask_t s_task;
 
 static void led(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -63,7 +67,8 @@ static void ui_task(void *arg)
             }
         } else {
             if (held_ms > 0 && held_ms < SHORT_PRESS_MAX_MS) {
-                node_config_t c = *node_config();
+                static node_config_t c; /* ui task only */
+                c = *node_config();
                 c.led_enabled = !c.led_enabled;
                 node_config_save(&c);
             }
@@ -118,7 +123,7 @@ void ui_start(void)
         };
         gpio_config(&io);
     }
-    xTaskCreate(ui_task, "ui", 3072, NULL, 3, NULL);
+    xTaskCreateStatic(ui_task, "ui", UI_STACK, NULL, 3, s_stack, &s_task);
 }
 
 void ui_identify(int seconds)

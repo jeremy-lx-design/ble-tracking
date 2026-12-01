@@ -31,9 +31,11 @@ void scanner_init(void);
 void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
                     const uint8_t *data, uint8_t len);
 
+typedef void (*scanner_cb_t)(const scanner_entry_t *e, void *ctx);
+
 /*
- * Copy every device seen since the last flush into out[] (up to max),
- * reset their window counters, and evict stale entries.
- * Returns the number of entries written.
+ * Call cb for every device seen since the last flush, reset their window
+ * counters, and evict stale entries. cb runs outside the table lock with a
+ * private copy of the entry. Returns the number of devices reported.
  */
-int scanner_flush(scanner_entry_t *out, int max, scanner_stats_t *stats);
+int scanner_flush(scanner_cb_t cb, void *ctx, scanner_stats_t *stats);
