@@ -24,7 +24,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
-#include "json.h"
+#include "jcl_json.h"
 #include "mbedtls/sha256.h"
 #include "net.h"
 #include "ota.h"
@@ -33,7 +33,7 @@
 #include "settings.h"
 #include "stats.h"
 #include "ui.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "cfgsvc";
 

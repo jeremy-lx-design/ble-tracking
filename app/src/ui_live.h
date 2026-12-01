@@ -4,9 +4,9 @@
 
 #include "settings.h"
 #include "system.h"
-#include "tracker.h"
+#include "jcl_rftrack.h"
 
-#include "mqtt.h"
+#include "jcl_mqtt.h"
 
 typedef struct live live_t;
 
@@ -45,7 +45,7 @@ void    live_load_calibration(live_t *l);
 
 const tracker_t *live_tracker(const live_t *l);
 
-mqtt_t     *live_mqtt(live_t *l);
+jcl_mqtt_t     *live_mqtt(live_t *l);
 
 /* Last retained settings snapshot of a node (newer firmware), or NULL. */
 const struct cJSON *live_node_settings(live_t *l, const char *node_id);

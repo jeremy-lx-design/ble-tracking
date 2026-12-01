@@ -5,7 +5,7 @@
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "board";
 

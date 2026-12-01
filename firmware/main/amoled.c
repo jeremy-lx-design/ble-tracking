@@ -13,11 +13,11 @@
 #include "esp_lcd_io_spi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_log.h"
-#include "fonts.h"
+#include "jcl_fonts.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "amoled";
 
@@ -176,7 +176,7 @@ static void fill(int x, int y, int w, int h, uint16_t c)
 }
 
 /* Draws at most maxw pixels of text; returns the width drawn. */
-static int text(int x, int y, const font_t *f, const char *s, uint16_t c, int maxw)
+static int text(int x, int y, const jcl_font_t *f, const char *s, uint16_t c, int maxw)
 {
     if (y >= s_sy + STRIP || y + f->h <= s_sy) {
         int n = (int)strlen(s) * f->w;
@@ -203,7 +203,7 @@ static int text(int x, int y, const font_t *f, const char *s, uint16_t c, int ma
     return drawn;
 }
 
-static int text_w(const font_t *f, const char *s, int maxw)
+static int text_w(const jcl_font_t *f, const char *s, int maxw)
 {
     int n = (int)strlen(s) * f->w;
     return n < maxw ? n : maxw / f->w * f->w;
@@ -220,9 +220,9 @@ static void paint(const ui_view_t *v)
 
     /* header */
     fill(0, 0, AMOLED_W, HDR_H, C_HEADER);
-    int cw = v->corner[0] ? text_w(&font_12x24, v->corner, 220) : 0;
-    text(14, 6, &font_16x32, v->title, C_TEXT, AMOLED_W - 40 - cw);
-    if (cw) text(AMOLED_W - 14 - cw, 10, &font_12x24, v->corner, level_color(v->corner_level), cw);
+    int cw = v->corner[0] ? text_w(&jcl_font_12x24, v->corner, 220) : 0;
+    text(14, 6, &jcl_font_16x32, v->title, C_TEXT, AMOLED_W - 40 - cw);
+    if (cw) text(AMOLED_W - 14 - cw, 10, &jcl_font_12x24, v->corner, level_color(v->corner_level), cw);
 
     /* rows */
     for (int k = 0; k < VISIBLE; k++) {
@@ -234,12 +234,12 @@ static void paint(const ui_view_t *v)
         if (sel) fill(6, y - 2, AMOLED_W - 12, ROW_H - 2, C_SEL);
         uint16_t lc = r->kind == ROW_LOCKED ? C_DIM : r->kind == ROW_INFO ? C_DIM : C_TEXT;
         if (r->kind == ROW_BACK) lc = C_ACCENT;
-        int vw = r->value[0] ? text_w(&font_12x24, r->value, 300) : 0;
-        text(18, y + 3, &font_12x24, r->label, lc, AMOLED_W - 50 - vw);
+        int vw = r->value[0] ? text_w(&jcl_font_12x24, r->value, 300) : 0;
+        text(18, y + 3, &jcl_font_12x24, r->label, lc, AMOLED_W - 50 - vw);
         if (vw) {
             uint16_t vc = r->kind == ROW_LOCKED ? C_DIM : r->kind == ROW_INFO ? level_color(r->level) : C_TEXT;
             if (r->kind == ROW_INFO && r->level == LVL_OK) vc = C_TEXT;
-            text(AMOLED_W - 18 - vw, y + 3, &font_12x24, r->value, vc, vw);
+            text(AMOLED_W - 18 - vw, y + 3, &jcl_font_12x24, r->value, vc, vw);
         }
     }
     /* scroll indicator */
@@ -251,7 +251,7 @@ static void paint(const ui_view_t *v)
     }
 
     /* footer */
-    text(14, FOOT_Y + 2, &font_8x16, v->hint, C_DIM, AMOLED_W - 120);
+    text(14, FOOT_Y + 2, &jcl_font_8x16, v->hint, C_DIM, AMOLED_W - 120);
     for (int i = 0; i < v->n_pages; i++) {
         fill(AMOLED_W - 20 - (v->n_pages - 1 - i) * 16, FOOT_Y + 6, 8, 8, i == v->page ? C_ACCENT : C_DIM);
     }
@@ -261,18 +261,18 @@ static void paint(const ui_view_t *v)
         fill(40, 78, AMOLED_W - 80, 84, v->toast_alert ? C_BAD : C_TOAST);
         const char *t = v->toast;
         char line[40];
-        int len = (int)strlen(t), maxc = (AMOLED_W - 110) / font_12x24.w;
+        int len = (int)strlen(t), maxc = (AMOLED_W - 110) / jcl_font_12x24.w;
         if (len <= maxc) {
-            text((AMOLED_W - text_w(&font_12x24, t, 999)) / 2, 108, &font_12x24, t, C_TEXT, AMOLED_W);
+            text((AMOLED_W - text_w(&jcl_font_12x24, t, 999)) / 2, 108, &jcl_font_12x24, t, C_TEXT, AMOLED_W);
         } else {
             int cut = maxc;
             while (cut > 0 && t[cut] != ' ') cut--;
             if (cut == 0) cut = maxc;
             snprintf(line, sizeof(line), "%.*s", cut, t);
-            text((AMOLED_W - text_w(&font_12x24, line, 999)) / 2, 92, &font_12x24, line, C_TEXT, AMOLED_W);
+            text((AMOLED_W - text_w(&jcl_font_12x24, line, 999)) / 2, 92, &jcl_font_12x24, line, C_TEXT, AMOLED_W);
             t += cut + (t[cut] == ' ');
             snprintf(line, sizeof(line), "%.*s", maxc, t);
-            text((AMOLED_W - text_w(&font_12x24, line, 999)) / 2, 122, &font_12x24, line, C_TEXT, AMOLED_W);
+            text((AMOLED_W - text_w(&jcl_font_12x24, line, 999)) / 2, 122, &jcl_font_12x24, line, C_TEXT, AMOLED_W);
         }
     }
 }

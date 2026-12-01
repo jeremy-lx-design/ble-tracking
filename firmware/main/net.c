@@ -16,7 +16,7 @@
 #include "freertos/semphr.h"
 #include "node_config.h"
 #include "reporter.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "net";
 

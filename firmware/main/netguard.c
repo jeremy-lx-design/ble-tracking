@@ -7,7 +7,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "node_config.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "netguard";
 

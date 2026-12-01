@@ -22,19 +22,18 @@ FetchContent_MakeAvailable(cjson)
 add_library(cjson STATIC ${cjson_SOURCE_DIR}/cJSON.c)
 target_include_directories(cjson PUBLIC ${cjson_SOURCE_DIR})
 
-# Shared by app and hub: MQTT client, tracking engine, floorplan.
-add_library(bletrack_common STATIC
-    common/mqtt.c
-    common/tracker.c
-    common/floorplan.c
-    common/apple.c)
-target_include_directories(bletrack_common PUBLIC common proto)
-target_link_libraries(bletrack_common PUBLIC cjson)
+# jcl-* libraries (git submodules under libs/), in dependency order.
+add_subdirectory(libs/jcl-mqtt)
+add_subdirectory(libs/jcl-scene)
+add_subdirectory(libs/jcl-ble-decode)
+add_subdirectory(libs/jcl-rftrack)
+
+# Shared by app and hub.
+add_library(bletrack_common INTERFACE)
+target_include_directories(bletrack_common INTERFACE proto)
+target_link_libraries(bletrack_common INTERFACE jcl_mqtt jcl_scene jcl_ble_decode jcl_rftrack)
 if(WIN32)
-    target_link_libraries(bletrack_common PUBLIC ws2_32)
-    target_compile_definitions(bletrack_common PUBLIC _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
-else()
-    target_link_libraries(bletrack_common PUBLIC m)
+    target_compile_definitions(bletrack_common INTERFACE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
 endif()
 
 # ---- GUI dependencies (app + editor) ----
@@ -81,10 +80,11 @@ if(BLETRACK_BUILD_APP OR BLETRACK_BUILD_EDITOR)
 endif()
 
 if(BLETRACK_BUILD_APP)
+    add_subdirectory(libs/jcl-blelink)
     add_subdirectory(app)
 endif()
 if(BLETRACK_BUILD_EDITOR)
-    add_subdirectory(editor)
+    add_subdirectory(libs/jcl-scene-editor editor)
 endif()
 if(BLETRACK_BUILD_HUB)
     add_subdirectory(hub)

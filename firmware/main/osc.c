@@ -7,7 +7,7 @@
  *   /bletrack/identify [seconds]
  *
  * Insert a node id or name after /bletrack/ to address one node when
- * broadcasting: /bletrack/bletrack-c7a6/set/scan.active T.
+ * broadcasting: /bletrack/bletrack-1a2b/set/scan.active T.
  * OSC has no authentication, so only settings flagged SETF_LAN can be changed
  * (no network, MQTT or naming settings). Replies go to the sender's address.
  */
@@ -23,7 +23,7 @@
 #include "node_config.h"
 #include "settings.h"
 #include "ui.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "osc";
 

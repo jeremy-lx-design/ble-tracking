@@ -84,7 +84,7 @@ void node_open(node_t *n, blelink_t *ble, const bt_system_t *sys, uint64_t addr,
     }
 }
 
-void node_open_remote(node_t *n, mqtt_t *mq, const bt_system_t *sys, const char *prefix,
+void node_open_remote(node_t *n, jcl_mqtt_t *mq, const bt_system_t *sys, const char *prefix,
                       const char *node_id, const char *name)
 {
     node_close(n);
@@ -103,7 +103,7 @@ void node_open_remote(node_t *n, mqtt_t *mq, const bt_system_t *sys, const char 
         sscanf(node_id + 2 * i, "%2x", &v);
         n->addr = n->addr << 8 | v;
     }
-    if (!mqtt_connected(mq)) {
+    if (!jcl_mqtt_connected(mq)) {
         set_status(n, NODE_FAILED, "not connected to the broker (Live data)");
         return;
     }
@@ -153,7 +153,7 @@ static void send_frames(node_t *n, const char *msg, size_t len)
 int node_call(node_t *n, const char *method, cJSON *params, node_cb cb, void *user)
 {
     if (n->remote) {
-        if (n->state == NODE_FAILED || n->state == NODE_IDLE || !mqtt_connected(n->mq)) {
+        if (n->state == NODE_FAILED || n->state == NODE_IDLE || !jcl_mqtt_connected(n->mq)) {
             cJSON_Delete(params);
             return -1;
         }
@@ -167,7 +167,7 @@ int node_call(node_t *n, const char *method, cJSON *params, node_cb cb, void *us
         r->deadline = s_now + RPC_TIMEOUT_S;
         r->next = n->pending;
         n->pending = r;
-        mqtt_publish(n->mq, n->topic_cmd, env, strlen(env), false);
+        jcl_mqtt_publish(n->mq, n->topic_cmd, env, strlen(env), false);
         cJSON_free(env);
         return id;
     }

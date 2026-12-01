@@ -15,7 +15,7 @@
 #include "bletrack_proto.h"
 #include "board.h"
 #include "esp_partition.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "ota";
 

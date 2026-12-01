@@ -5,7 +5,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "node_config.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 #define EVICT_AFTER_US      (30LL * 1000 * 1000)
 /* Resend an unchanged payload this often, so late subscribers learn it. */

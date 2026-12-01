@@ -24,7 +24,7 @@
 #include "settings.h"
 #include "stats.h"
 #include "view.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "ui";
 

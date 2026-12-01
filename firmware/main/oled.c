@@ -5,9 +5,9 @@
 
 #include "board.h"
 #include "esp_timer.h"
-#include "fonts.h"
+#include "jcl_fonts.h"
 #include "sdkconfig.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 #if CONFIG_BLETRACK_OLED_SSD1306
 
@@ -66,7 +66,7 @@ static void put_line(int line, const char *s)
     for (int col = 0; col < COLS; col++) {
         unsigned ch = (unsigned char)(*s ? *s++ : ' ');
         if (ch < 32 || ch > 126) ch = '?';
-        const uint8_t *g = font_8x16.bits + (ch - 32) * 16;
+        const uint8_t *g = jcl_font_8x16.bits + (ch - 32) * 16;
         for (int x = 0; x < 8; x++) {
             uint8_t top = 0, bot = 0;
             for (int y = 0; y < 8; y++) {

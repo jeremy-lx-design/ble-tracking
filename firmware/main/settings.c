@@ -11,9 +11,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "json.h"
+#include "jcl_json.h"
 #include "reporter.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "settings";
 

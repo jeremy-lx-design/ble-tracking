@@ -13,7 +13,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "config";
 

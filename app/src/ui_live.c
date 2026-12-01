@@ -10,10 +10,10 @@
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include "cimgui.h"
 
-#include "floorplan.h"
-#include "mqtt.h"
+#include "jcl_floorplan.h"
+#include "jcl_mqtt.h"
 #include "remote.h"
-#include "apple.h"
+#include "jcl_apple.h"
 
 #define V2(x, y)        ((ImVec2_c){ (float)(x), (float)(y) })
 #define V4(r, g, b, a)  ((ImVec4_c){ (float)(r), (float)(g), (float)(b), (float)(a) })
@@ -26,9 +26,9 @@
 struct live {
     settings_t        *set;
     const bt_system_t *sys;
-    mqtt_t            *m;
+    jcl_mqtt_t            *m;
     tracker_t          trk;
-    floorplan_t        fp;
+    jcl_floorplan_t        fp;
     char               fp_msg[200];
 
     bool               want;          /* user asked to be connected */
@@ -86,13 +86,13 @@ static void send_node_positions(live_t *l);
 
 static void load_floorplan(live_t *l)
 {
-    fp_free(&l->fp);
+    jcl_fp_free(&l->fp);
     l->fp_msg[0] = '\0';
     if (!l->set->floorplan[0]) {
         return;
     }
     trk_set_geometry(&l->trk, NULL);
-    if (!fp_load(&l->fp, l->set->floorplan, l->fp_msg, sizeof(l->fp_msg))) {
+    if (!jcl_fp_load(&l->fp, l->set->floorplan, l->fp_msg, sizeof(l->fp_msg))) {
         return;
     }
     trk_set_geometry(&l->trk, &l->fp);
@@ -106,7 +106,7 @@ live_t *live_create(settings_t *set, const bt_system_t *sys)
     live_t *l = calloc(1, sizeof(*l));
     l->set = set;
     l->sys = sys;
-    l->m = mqtt_new();
+    l->m = jcl_mqtt_new();
     trk_init(&l->trk);
     l->min_rssi = -100;
     l->show_unplaced = true;
@@ -132,9 +132,9 @@ void live_destroy(live_t *l)
 {
     if (!l) return;
     if (l->rec) fclose(l->rec);
-    mqtt_free(l->m);
+    jcl_mqtt_free(l->m);
     trk_free(&l->trk);
-    fp_free(&l->fp);
+    jcl_fp_free(&l->fp);
     fwimage_free(&l->fw);
     free(l->cal);
     for (int k = 0; k < l->n_node_set; k++) cJSON_Delete(l->node_set[k].json);
@@ -223,7 +223,7 @@ static bool on_mgmt(live_t *l, const char *topic, const uint8_t *payload, size_t
             memcpy(buf + 4, l->fw.data + a, k);
             char t[200];
             snprintf(t, sizeof(t), "%s%s/ota/data", pre, id);
-            mqtt_publish(l->m, t, buf, 4 + k, false);
+            jcl_mqtt_publish(l->m, t, buf, 4 + k, false);
             x->pct = (int)((a + k) * 100 / l->fw.size);
             x->last = l->now;
         }
@@ -252,31 +252,31 @@ static void try_connect(live_t *l)
 {
     char cid[64], err[160], sub[160];
     snprintf(cid, sizeof(cid), "bletrack-app-%08x", (unsigned)(epoch_ms() & 0xffffffff));
-    mqtt_opts_t o = { 0 };
+    jcl_mqtt_opts_t o = { 0 };
     o.uri = l->set->broker;
     o.client_id = cid;
     o.username = l->set->mqtt_user;
     o.password = l->set->mqtt_pass;
     o.timeout_ms = 2000;
-    if (!mqtt_connect(l->m, &o, err, sizeof(err))) {
+    if (!jcl_mqtt_connect(l->m, &o, err, sizeof(err))) {
         snprintf(l->status, sizeof(l->status), "%s (retrying)", err);
         l->next_retry = l->now + 5;
         return;
     }
     snprintf(sub, sizeof(sub), "%s/%s/node/#", l->set->prefix, l->sys->id);
-    mqtt_subscribe(l->m, sub);
+    jcl_mqtt_subscribe(l->m, sub);
     snprintf(l->status, sizeof(l->status), "connected");
 }
 
 void live_tick(live_t *l, double now)
 {
     l->now = now;
-    if (l->want && !mqtt_connected(l->m) && now >= l->next_retry) {
+    if (l->want && !jcl_mqtt_connected(l->m) && now >= l->next_retry) {
         try_connect(l);
     }
-    if (mqtt_connected(l->m)) {
-        if (!mqtt_loop(l->m, 0, on_msg, l)) {
-            snprintf(l->status, sizeof(l->status), "%s (reconnecting)", mqtt_error(l->m));
+    if (jcl_mqtt_connected(l->m)) {
+        if (!jcl_mqtt_loop(l->m, 0, on_msg, l)) {
+            snprintf(l->status, sizeof(l->status), "%s (reconnecting)", jcl_mqtt_error(l->m));
             l->next_retry = now + 2;
         }
     }
@@ -338,7 +338,7 @@ static void start_recording(live_t *l)
 void live_draw_connection(live_t *l)
 {
     igSeparatorText("Live data (MQTT)");
-    bool up = mqtt_connected(l->m);
+    bool up = jcl_mqtt_connected(l->m);
     igBeginDisabled(up || l->want);
     igInputTextWithHint("Broker", "mqtt://192.168.1.10:1883", l->set->broker, sizeof(l->set->broker), 0, NULL, NULL);
     igInputText("Prefix", l->set->prefix, sizeof(l->set->prefix), 0, NULL, NULL);
@@ -355,7 +355,7 @@ void live_draw_connection(live_t *l)
     } else {
         if (igButton("Disconnect", V2(0, 0))) {
             l->want = false;
-            mqtt_disconnect(l->m);
+            jcl_mqtt_disconnect(l->m);
             snprintf(l->status, sizeof(l->status), "not connected");
             l->set->autoconnect = false;
             settings_save(l->set);
@@ -397,12 +397,12 @@ void live_draw_connection(live_t *l)
     if (l->fp.n_nodes > 0) {
         char lab[64];
         snprintf(lab, sizeof(lab), "Send %d node positions", l->fp.n_nodes);
-        igBeginDisabled(!mqtt_connected(l->m));
+        igBeginDisabled(!jcl_mqtt_connected(l->m));
         if (igButton(lab, V2(0, 0))) send_node_positions(l);
         igEndDisabled();
         if (igIsItemHovered(0)) {
             igSetTooltip("Set each node's position from the node markers placed in bletrack-scene.\n"
-                         "A marker matches a node by name (e.g. bletrack-babe) or id (ccba970bbabe).");
+                         "A marker matches a node by name (e.g. bletrack-1a2b) or id (24a160a11a2b).");
         }
         if (l->place_msg[0]) igTextWrapped("%s", l->place_msg);
     }
@@ -803,7 +803,7 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
 
     /* objects (faint), walls, calibration points */
     for (int i = 0; i < l->fp.n_objects; i++) {
-        const fp_object_t *o = &l->fp.objects[i];
+        const jcl_fp_object_t *o = &l->fp.objects[i];
         ImU32 oc = RGBA(70, 70, 80, 255);
         if (o->cylinder) {
             ImDrawList_AddCircle(dl, w2s(&v, o->center[0], o->center[1]), (float)(o->size[0] / 2 * v.s), oc, 0, 1, 0);
@@ -819,11 +819,11 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         ImDrawList_AddPolyline(dl, pts, 4, oc, 1, ImDrawFlags_Closed);
     }
     for (int i = 0; i < l->fp.n_walls; i++) {
-        const fp_wall_t *w = &l->fp.walls[i];
+        const jcl_fp_wall_t *w = &l->fp.walls[i];
         ImDrawList_AddLine(dl, w2s(&v, w->a[0], w->a[1]), w2s(&v, w->b[0], w->b[1]), wall_color(w->material), 3, 0);
     }
     for (int i = 0; i < l->fp.n_points; i++) {
-        const fp_point_t *p = &l->fp.points[i];
+        const jcl_fp_point_t *p = &l->fp.points[i];
         ImVec2_c c = w2s(&v, p->pos[0], p->pos[1]);
         ImDrawList_AddLine(dl, V2(c.x - 5, c.y - 5), V2(c.x + 5, c.y + 5), RGBA(200, 120, 220, 255), 2, 0);
         ImDrawList_AddLine(dl, V2(c.x - 5, c.y + 5), V2(c.x + 5, c.y - 5), RGBA(200, 120, 220, 255), 2, 0);
@@ -1428,7 +1428,7 @@ void live_draw_calibrate(live_t *l)
 /* ------------------------------------------------------------------ */
 /* Remote management                                                   */
 
-mqtt_t *live_mqtt(live_t *l)
+jcl_mqtt_t *live_mqtt(live_t *l)
 {
     return l->m;
 }
@@ -1455,7 +1455,7 @@ static void ota_start(live_t *l, const trk_node_t *n)
     if (!x) {
         for (int i = 0; i < TRK_MAX_NODES && !x; i++) if (!l->ota[i].used) x = &l->ota[i];
     }
-    if (!x || !l->fw.data || !mqtt_connected(l->m)) return;
+    if (!x || !l->fw.data || !jcl_mqtt_connected(l->m)) return;
     memset(x, 0, sizeof(*x));
     x->used = true;
     snprintf(x->id, sizeof(x->id), "%s", n->id);
@@ -1469,7 +1469,7 @@ static void ota_start(live_t *l, const trk_node_t *n)
     char *env = remote_envelope(l->sys, x->start_id, "ota.start", p, &l->last_ts);
     char t[200];
     snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
-    mqtt_publish(l->m, t, env, strlen(env), false);
+    jcl_mqtt_publish(l->m, t, env, strlen(env), false);
     cJSON_free(env);
 }
 
@@ -1496,7 +1496,7 @@ bool live_draw_network(live_t *l, char out_id[13], char out_name[32])
     ota_housekeeping(l);
 
     igSeparatorText("On the network");
-    if (!mqtt_connected(l->m)) {
+    if (!jcl_mqtt_connected(l->m)) {
         igTextDisabled("Connect to the broker (Live data) to manage nodes remotely.");
         return false;
     }
@@ -1649,7 +1649,7 @@ int live_push_network(live_t *l, int *skipped_custom)
         char *env = remote_envelope(l->sys, 910000 + i, "config.set", system_net_params(l->sys), &l->last_ts);
         char t[200];
         snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
-        mqtt_publish(l->m, t, env, strlen(env), false);
+        jcl_mqtt_publish(l->m, t, env, strlen(env), false);
         cJSON_free(env);
         sent++;
     }
@@ -1663,7 +1663,7 @@ static void send_node_positions(live_t *l)
     int sent = 0;
     char missing[160] = "";
     for (int i = 0; i < l->fp.n_nodes; i++) {
-        const fp_point_t *m = &l->fp.nodes[i];
+        const jcl_fp_point_t *m = &l->fp.nodes[i];
         const trk_node_t *n = NULL;
         for (int k = 0; k < l->trk.n_nodes && !n; k++) {
             if (strcmp(l->trk.nodes[k].name, m->id) == 0 || strcmp(l->trk.nodes[k].id, m->id) == 0) {
@@ -1681,7 +1681,7 @@ static void send_node_positions(live_t *l)
         char *env = remote_envelope(l->sys, 900000 + i, "config.set", p, &l->last_ts);
         char t[200];
         snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
-        mqtt_publish(l->m, t, env, strlen(env), false);
+        jcl_mqtt_publish(l->m, t, env, strlen(env), false);
         cJSON_free(env);
         sent++;
     }

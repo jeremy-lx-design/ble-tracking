@@ -11,7 +11,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "json.h"
+#include "jcl_json.h"
 #include "mqtt_client.h"
 #include "net.h"
 #include "node_config.h"
@@ -19,7 +19,7 @@
 #include "board.h"
 #include "settings.h"
 #include "stats.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "mqtt";
 

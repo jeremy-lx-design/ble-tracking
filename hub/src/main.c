@@ -17,9 +17,9 @@
 #endif
 
 #include "cJSON.h"
-#include "floorplan.h"
-#include "mqtt.h"
-#include "tracker.h"
+#include "jcl_floorplan.h"
+#include "jcl_mqtt.h"
+#include "jcl_rftrack.h"
 
 static volatile sig_atomic_t s_stop;
 
@@ -372,10 +372,10 @@ int main(int argc, char **argv)
         }
         if (ftell(h.sens) == 0) fputs("time,address,name,model,temp_c,humidity,battery\n", h.sens);
     }
-    static floorplan_t fp;
+    static jcl_floorplan_t fp;
     if (h.floorplan) {
         char err[200];
-        if (!fp_load(&fp, h.floorplan, err, sizeof(err))) {
+        if (!jcl_fp_load(&fp, h.floorplan, err, sizeof(err))) {
             fprintf(stderr, "floorplan: %s (%s)", err, h.floorplan);
             return 1;
         }
@@ -409,12 +409,12 @@ int main(int argc, char **argv)
     snprintf(t_sub, sizeof(t_sub), "%s/%s/node/+/+", h.prefix, h.system);
     snprintf(client_id, sizeof(client_id), "bletrack-hub-%s", h.system);
 
-    mqtt_t *m = mqtt_new();
+    jcl_mqtt_t *m = jcl_mqtt_new();
     int backoff = 1;
     double next_pub = 0, next_sens = 0;
     while (!s_stop) {
-        if (!mqtt_connected(m)) {
-            mqtt_opts_t o = { 0 };
+        if (!jcl_mqtt_connected(m)) {
+            jcl_mqtt_opts_t o = { 0 };
             o.uri = h.broker;
             o.client_id = client_id;
             o.username = h.user;
@@ -423,21 +423,21 @@ int main(int argc, char **argv)
             o.will_msg = "{\"online\":false}";
             o.will_retain = true;
             char err[160];
-            if (!mqtt_connect(m, &o, err, sizeof(err))) {
+            if (!jcl_mqtt_connect(m, &o, err, sizeof(err))) {
                 fprintf(stderr, "mqtt: %s (retry in %d s)\n", err, backoff);
                 for (int i = 0; i < backoff * 10 && !s_stop; i++) sleep_ms(100);
                 backoff = backoff < 30 ? backoff * 2 : 30;
                 continue;
             }
             backoff = 1;
-            mqtt_subscribe(m, t_sub);
+            jcl_mqtt_subscribe(m, t_sub);
             const char *online = "{\"online\":true}";
-            mqtt_publish(m, t_status, online, strlen(online), true);
+            jcl_mqtt_publish(m, t_status, online, strlen(online), true);
             fprintf(stderr, "connected to %s, system %s\n", h.broker, h.system);
         }
 
-        if (!mqtt_loop(m, 100, on_msg, &h)) {
-            fprintf(stderr, "mqtt: %s\n", mqtt_error(m));
+        if (!jcl_mqtt_loop(m, 100, on_msg, &h)) {
+            fprintf(stderr, "mqtt: %s\n", jcl_mqtt_error(m));
             continue;
         }
 
@@ -450,7 +450,7 @@ int main(int argc, char **argv)
             char *txt = cJSON_PrintUnformatted(st);
             cJSON_Delete(st);
             if (txt) {
-                mqtt_publish(m, t_state, txt, strlen(txt), false);
+                jcl_mqtt_publish(m, t_state, txt, strlen(txt), false);
                 cJSON_free(txt);
             }
         }
@@ -472,11 +472,11 @@ int main(int argc, char **argv)
         }
     }
 
-    if (mqtt_connected(m)) {
+    if (jcl_mqtt_connected(m)) {
         const char *off = "{\"online\":false}";
-        mqtt_publish(m, t_status, off, strlen(off), true);
+        jcl_mqtt_publish(m, t_status, off, strlen(off), true);
     }
-    mqtt_free(m);
+    jcl_mqtt_free(m);
     if (h.rec) fclose(h.rec);
     if (h.sens) fclose(h.sens);
     trk_free(&h.trk);

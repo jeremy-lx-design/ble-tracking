@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "json.h"
+#include "jcl_json.h"
 #include "scanner.h"
 
 /* Max size of one report message. A window with more devices is split. */

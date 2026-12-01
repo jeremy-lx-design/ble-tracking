@@ -35,7 +35,7 @@ else
 endif
 
 APP_BIN    := $(call BINDIR,app,bletrack)
-EDITOR_BIN := $(call BINDIR,editor,bletrack-scene)
+EDITOR_BIN := $(call BINDIR,editor,jcl-scene-editor)
 HUB_BIN    := $(call BINDIR,hub,bletrack-hub)
 
 .PHONY: all app editor hub run run-editor configure firmware flash clean
@@ -52,7 +52,7 @@ app: configure
 	cmake --build $(BUILD) --config $(CONFIG) --target bletrack
 
 editor: configure
-	cmake --build $(BUILD) --config $(CONFIG) --target bletrack-scene
+	cmake --build $(BUILD) --config $(CONFIG) --target jcl-scene-editor
 
 hub: configure
 	cmake --build $(BUILD) --config $(CONFIG) --target bletrack-hub

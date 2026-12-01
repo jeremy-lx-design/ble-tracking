@@ -14,7 +14,7 @@
 #include "scanner.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
-#include "no_heap.h"
+#include "jcl_no_heap.h"
 
 static const char *TAG = "ble";
 
