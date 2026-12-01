@@ -16,6 +16,9 @@ typedef struct {
     uint8_t adv_len;
     bool adv_changed;       /* payload differs from the last one reported */
     uint8_t adv[SCANNER_ADV_MAX];
+    uint8_t rsp_len;        /* scan response (active scanning), 0 if none */
+    bool rsp_changed;
+    uint8_t rsp[SCANNER_ADV_MAX];
 } scanner_entry_t;
 
 typedef struct {
@@ -26,10 +29,10 @@ typedef struct {
 
 void scanner_init(void);
 
-/* Called from the BLE host for every advertising report.
- * data may be NULL (scan response): RSSI counts, payload is kept. */
+/* Called from the BLE host for every advertising report or scan response
+ * (is_rsp: the payload is stored separately; names often live there). */
 void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
-                    const uint8_t *data, uint8_t len);
+                    const uint8_t *data, uint8_t len, bool is_rsp);
 
 typedef void (*scanner_cb_t)(const scanner_entry_t *e, void *ctx);
 

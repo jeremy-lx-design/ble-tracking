@@ -17,6 +17,8 @@ typedef struct {
     int64_t sent_at_us;     /* when the payload was last included in a report */
     uint32_t sent_hash;     /* hash of the last adv payload included in a report */
     uint32_t cur_hash;
+    uint32_t rsp_sent_hash; /* same for the scan response */
+    uint32_t rsp_hash;
     scanner_entry_t e;
 } slot_t;
 
@@ -46,14 +48,14 @@ void scanner_init(void)
 }
 
 void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
-                    const uint8_t *data, uint8_t len)
+                    const uint8_t *data, uint8_t len, bool is_rsp)
 {
     int64_t now = esp_timer_get_time();
     int8_t rssi_min = node_config()->scan_rssi_min;
     if (len > SCANNER_ADV_MAX) {
         len = SCANNER_ADV_MAX;
     }
-    uint32_t payload_hash = data ? hash_bytes(data, len, 2166136261u) : 0;
+    uint32_t payload_hash = len ? hash_bytes(data, len, 2166136261u) : 0;
 
     taskENTER_CRITICAL(&s_lock);
     s_adv_total++;
@@ -71,6 +73,8 @@ void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
         if (!s->used) {
             s->used = true;
             s->sent_hash = 0;
+            s->rsp_sent_hash = 0;
+            s->rsp_hash = 0;
             s->sent_at_us = 0;
             memset(&s->e, 0, sizeof(s->e));
             memcpy(s->e.addr, addr, 6);
@@ -98,7 +102,13 @@ void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
         e->rssi_sum += rssi;
     }
     slot->last_seen_us = now;
-    if (data) { /* NULL for scan responses: keep the advertising payload */
+    if (is_rsp) {
+        if (len) {
+            slot->rsp_hash = payload_hash;
+            memcpy(e->rsp, data, len);
+            e->rsp_len = len;
+        }
+    } else {
         slot->cur_hash = payload_hash;
         memcpy(e->adv, data, len);
         e->adv_len = len;
@@ -139,7 +149,10 @@ int scanner_flush(scanner_cb_t cb, void *ctx, scanner_stats_t *stats)
             continue;
         }
         scanner_entry_t copy = s->e;
-        copy.adv_changed = s->cur_hash != s->sent_hash || now - s->sent_at_us > ADV_REFRESH_US;
+        bool refresh = now - s->sent_at_us > ADV_REFRESH_US;
+        copy.adv_changed = s->cur_hash != s->sent_hash || refresh;
+        copy.rsp_changed = s->e.rsp_len && (s->rsp_hash != s->rsp_sent_hash || refresh);
+        s->rsp_sent_hash = s->rsp_hash;
         if (copy.adv_changed) {
             s->sent_hash = s->cur_hash;
             s->sent_at_us = now;

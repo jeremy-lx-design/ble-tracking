@@ -45,6 +45,7 @@ struct live {
     bool               show_nodes_est;
     bool               show_unplaced;
     int                map_filter;    /* 0 tracked, 1 heard by 3+, 2 all */
+    int                map_labels;    /* 0 off, 1 named devices, 2 all */
     int                placing_known; /* 1-based tracked index being placed */
     char               sel[13];       /* selected device (heatmap) */
 
@@ -106,6 +107,7 @@ live_t *live_create(settings_t *set, const bt_system_t *sys)
     l->min_rssi = -100;
     l->show_unplaced = true;
     l->map_filter = set->n_tracked ? 0 : 1;
+    l->map_labels = 1;
     l->cal = calloc(TRK_MAX_CAL, sizeof(trk_cal_t));
     l->cal_point = -1;
     l->cal_secs = 20;
@@ -558,6 +560,12 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
     igSetNextItemWidth(160);
     igCombo_Str_arr("##filter", &l->map_filter, filters, 3, -1);
     igSameLine(0, -1);
+    static const char *labels[] = { "No labels", "Label named devices", "Label all devices" };
+    igSetNextItemWidth(170);
+    igCombo_Str_arr("##labels", &l->map_labels, labels, 3, -1);
+    if (igIsItemHovered(0)) igSetTooltip("Names come from the devices' own advertisements (BLE has no hostnames).\n"
+                                         "Turn on active scanning on the nodes to get more of them.");
+    igSameLine(0, -1);
     igCheckbox("Node self-estimates", &l->show_nodes_est);
     if (igIsItemHovered(0)) igSetTooltip("Where the model places each node from the others' signals.\nCompare with its real position to judge accuracy.");
     if (place_id) {
@@ -696,6 +704,12 @@ bool live_draw_map(live_t *l, const char *place_id, const char *place_name, doub
         if (is_node) ImDrawList_AddCircle(dl, c, 5, col, 0, 2, 0);
         else ImDrawList_AddCircleFilled(dl, c, tr ? 6.0f : 4.0f, col, 0);
         if (selected) ImDrawList_AddCircle(dl, c, 9, RGBA(255, 255, 255, 255), 0, 2, 0);
+        if (!tr && !is_node && (l->map_labels == 2 || (l->map_labels == 1 && d->name[0]))) {
+            char lab[48];
+            dev_label(d, lab, sizeof(lab));
+            ImDrawList_AddText_Vec2(dl, V2(c.x + 7, c.y - 7), d->name[0] ? RGBA(200, 220, 255, 230) : RGBA(150, 160, 180, 170),
+                                    lab, NULL);
+        }
         if (tr) {
             const char *name = tr->label[0] ? tr->label : tr->addr;
             ImDrawList_AddText_Vec2(dl, V2(c.x + 8, c.y - 7), RGBA(255, 220, 120, 255), name, NULL);

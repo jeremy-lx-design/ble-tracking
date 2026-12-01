@@ -217,7 +217,8 @@ the same `t`; the last part carries `"end": true`.
       "n": 9,                  // advertisement count in window
       "r": -67.4,              // mean RSSI dBm
       "rmax": -61,
-      "adv": "0201061aff4c00..." // raw adv payload hex, only when changed
+      "adv": "0201061aff4c00...", // raw adv payload hex, when changed (and every 30 s)
+      "rsp": "0d09..."            // scan response hex (active scanning), same rule
     }
   ]
 }

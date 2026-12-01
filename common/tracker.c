@@ -322,6 +322,8 @@ void trk_on_report(tracker_t *t, const char *node_id, const char *json, double n
         if (cJSON_IsNumber(at)) d->addr_type = at->valueint;
         const cJSON *adv = cJSON_GetObjectItemCaseSensitive(e, "adv");
         if (cJSON_IsString(adv)) parse_adv(d, adv->valuestring);
+        const cJSON *rsp = cJSON_GetObjectItemCaseSensitive(e, "rsp"); /* scan response */
+        if (cJSON_IsString(rsp)) parse_adv(d, rsp->valuestring);
 
         trk_link_t *l = &d->links[ni];
         double rssi = r->valuedouble;

@@ -155,8 +155,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISC: {
         const struct ble_gap_disc_desc *d = &event->disc;
         bool is_rsp = d->event_type == BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP;
-        scanner_on_adv(d->addr.val, d->addr.type & 1, d->rssi,
-                       is_rsp ? NULL : d->data, is_rsp ? 0 : d->length_data);
+        scanner_on_adv(d->addr.val, d->addr.type & 1, d->rssi, d->data, d->length_data, is_rsp);
         return 0;
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:

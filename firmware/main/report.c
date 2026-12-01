@@ -5,7 +5,7 @@
 
 /* Worst-case size of one entry:
  * {"a":"xxxxxxxxxxxx","at":1,"n":65535,"r":-127.0,"rmax":-127,"adv":"<62 hex>"}, */
-#define ENTRY_MAX (80 + 2 * SCANNER_ADV_MAX)
+#define ENTRY_MAX (90 + 4 * SCANNER_ADV_MAX)
 /* Closing: ],"end":true} */
 #define TAIL_MAX  16
 
@@ -73,6 +73,10 @@ void report_add(const scanner_entry_t *e, void *ctx)
     jw_key(w, "r");
     jw_fixed(w, mean10, 1);
     jw_kint(w, "rmax", e->rssi_max);
+    if (e->rsp_changed) {
+        jw_key(w, "rsp");
+        jw_hex(w, e->rsp, e->rsp_len);
+    }
     if (e->adv_changed) {
         jw_key(w, "adv");
         jw_hex(w, e->adv, e->adv_len);
