@@ -10,7 +10,7 @@ into a clean, structured scene:
 Writes scene.json (3D, for the app's 3D view/editor), floorplan.json (2D, for
 positioning) and an optional debug image.
 
-    python scan_to_scene.py scan.obj --out-dir ../data/scans [--debug plan.png]
+    python scan_to_scene.py scan.obj --out-dir out [--debug plan.png]
 """
 import argparse
 import json

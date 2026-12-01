@@ -262,7 +262,7 @@ so nodes flashed before OTA support need one last USB flash.
 
 ## Positioning
 
-`common/tracker.c`, shared by the app and the hub.
+jcl-rftrack (`libs/jcl-rftrack`), shared by the app and the hub.
 
 **Propagation model** (dB):
 
@@ -304,7 +304,7 @@ addresses, per-room probabilities.
   - Linux: BlueZ over D-Bus (C)
   - macOS: CoreBluetooth (Objective-C, one file)
   - Windows: WinRT `Windows.Devices.Bluetooth` (C++/WinRT, one file)
-- Live view over MQTT with `common/mqtt.c` (minimal MQTT 3.1.1, QoS 0, no TLS
+- Live view over MQTT with jcl-mqtt (minimal MQTT 3.1.1, QoS 0, no TLS
   yet).
 - Screens: node list (nearby over BLE plus known over MQTT), adopt and
   configure, node stats, live map with floorplan, nodes and devices.
@@ -317,6 +317,6 @@ firmware/    ESP-IDF project
 app/         desktop app
   blelink/   cross-platform BLE client layer
 hub/         positioning daemon
-floorplan/   floorplan tools
+libs/        jcl-* libraries (git submodules)
 docs/
 ```

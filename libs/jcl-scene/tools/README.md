@@ -15,7 +15,7 @@ app) into a clean, structured scene instead of a mushy mesh:
 
 ```
 pip install -r requirements.txt
-python scan_to_scene.py ../data/scans/home.obj --debug ../data/scans/home.png
+python scan_to_scene.py my-scan.obj --out-dir out --debug out/plan.png
 ```
 
 Outputs, next to the mesh (or `--out-dir`):
