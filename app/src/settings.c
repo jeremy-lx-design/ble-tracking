@@ -1,5 +1,7 @@
 #include "settings.h"
 
+#include "jcl_paths.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,27 +18,6 @@
 #define SEP "/"
 #endif
 
-void config_path(const char *file, char *out, int cap)
-{
-    char dir[400];
-#ifdef _WIN32
-    const char *base = getenv("APPDATA");
-    snprintf(dir, sizeof(dir), "%s\\bletrack", base ? base : ".");
-#elif defined(__APPLE__)
-    const char *home = getenv("HOME");
-    snprintf(dir, sizeof(dir), "%s/Library/Application Support/bletrack", home ? home : ".");
-#else
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    const char *home = getenv("HOME");
-    if (xdg && xdg[0]) {
-        snprintf(dir, sizeof(dir), "%s/bletrack", xdg);
-    } else {
-        snprintf(dir, sizeof(dir), "%s/.config/bletrack", home ? home : ".");
-    }
-#endif
-    MKDIR(dir);
-    snprintf(out, cap, "%s" SEP "%s", dir, file);
-}
 
 static void get(const cJSON *o, const char *k, char *dst, size_t cap)
 {
@@ -51,7 +32,7 @@ void settings_load(settings_t *s)
     memset(s, 0, sizeof(*s));
     snprintf(s->prefix, sizeof(s->prefix), "bletrack");
     char path[512];
-    config_path("app.json", path, sizeof(path));
+    jcl_config_path("app.json", path, sizeof(path));
     FILE *f = fopen(path, "rb");
     if (!f) {
         return;
@@ -119,7 +100,7 @@ void settings_save(const settings_t *s)
     char *txt = cJSON_Print(o);
     cJSON_Delete(o);
     char path[512];
-    config_path("app.json", path, sizeof(path));
+    jcl_config_path("app.json", path, sizeof(path));
     FILE *f = fopen(path, "wb");
     if (f) {
         fputs(txt, f);

@@ -1,5 +1,5 @@
 /* SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104). */
-#include "sha256.h"
+#include "jcl_sha256.h"
 
 #include <string.h>
 
@@ -16,7 +16,7 @@ static const uint32_t K[64] = {
 
 #define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
 
-static void block(sha256_ctx *c, const uint8_t *p)
+static void block(jcl_sha256_ctx *c, const uint8_t *p)
 {
     uint32_t w[64];
     for (int i = 0; i < 16; i++) {
@@ -44,7 +44,7 @@ static void block(sha256_ctx *c, const uint8_t *p)
     c->state[4] += e; c->state[5] += f; c->state[6] += g; c->state[7] += h;
 }
 
-void sha256_init(sha256_ctx *c)
+void jcl_sha256_init(jcl_sha256_ctx *c)
 {
     static const uint32_t H[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
@@ -53,7 +53,7 @@ void sha256_init(sha256_ctx *c)
     c->len = 0;
 }
 
-void sha256_update(sha256_ctx *c, const void *data, size_t n)
+void jcl_sha256_update(jcl_sha256_ctx *c, const void *data, size_t n)
 {
     const uint8_t *p = data;
     c->bits += (uint64_t)n * 8;
@@ -70,20 +70,20 @@ void sha256_update(sha256_ctx *c, const void *data, size_t n)
     }
 }
 
-void sha256_final(sha256_ctx *c, uint8_t out[32])
+void jcl_sha256_final(jcl_sha256_ctx *c, uint8_t out[32])
 {
     uint64_t bits = c->bits;
     uint8_t pad = 0x80;
-    sha256_update(c, &pad, 1);
+    jcl_sha256_update(c, &pad, 1);
     pad = 0;
     while (c->len != 56) {
-        sha256_update(c, &pad, 1);
+        jcl_sha256_update(c, &pad, 1);
     }
     uint8_t len[8];
     for (int i = 0; i < 8; i++) {
         len[i] = (uint8_t)(bits >> (56 - 8 * i));
     }
-    sha256_update(c, len, 8);
+    jcl_sha256_update(c, len, 8);
     for (int i = 0; i < 8; i++) {
         out[4 * i] = (uint8_t)(c->state[i] >> 24);
         out[4 * i + 1] = (uint8_t)(c->state[i] >> 16);
@@ -92,30 +92,30 @@ void sha256_final(sha256_ctx *c, uint8_t out[32])
     }
 }
 
-void hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, size_t mlen, uint8_t out[32])
+void jcl_hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, size_t mlen, uint8_t out[32])
 {
     uint8_t k[64] = { 0 };
     uint8_t pad[64];
     uint8_t inner[32];
-    sha256_ctx c;
+    jcl_sha256_ctx c;
 
     if (klen > 64) {
-        sha256_init(&c);
-        sha256_update(&c, key, klen);
-        sha256_final(&c, k);
+        jcl_sha256_init(&c);
+        jcl_sha256_update(&c, key, klen);
+        jcl_sha256_final(&c, k);
     } else {
         memcpy(k, key, klen);
     }
 
     for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
-    sha256_init(&c);
-    sha256_update(&c, pad, 64);
-    sha256_update(&c, msg, mlen);
-    sha256_final(&c, inner);
+    jcl_sha256_init(&c);
+    jcl_sha256_update(&c, pad, 64);
+    jcl_sha256_update(&c, msg, mlen);
+    jcl_sha256_final(&c, inner);
 
     for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
-    sha256_init(&c);
-    sha256_update(&c, pad, 64);
-    sha256_update(&c, inner, 32);
-    sha256_final(&c, out);
+    jcl_sha256_init(&c);
+    jcl_sha256_update(&c, pad, 64);
+    jcl_sha256_update(&c, inner, 32);
+    jcl_sha256_final(&c, out);
 }

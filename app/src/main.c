@@ -1,96 +1,63 @@
 #include <stdio.h>
 
-#define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
-#include "cimgui.h"
-#include "cimgui_impl.h"
-
-#include <GLFW/glfw3.h> /* also includes the system GL header */
-
 #include "blelink.h"
-#include "system.h"
+#include "jcl_deskui.h"
+#include "jcl_paths.h"
+#include "jcl_system.h"
 #include "ui.h"
+
+typedef struct {
+    jcl_system_t sys;
+    char         err[256];
+    blelink_t   *ble;
+    ui_t        *ui;
+} app_t;
+
+static void app_init(void *user)
+{
+    app_t *a = user;
+    if (!jcl_system_load_or_create(&a->sys, a->err, sizeof(a->err))) {
+        /* Still usable for scanning; adoption/auth will fail. */
+        fprintf(stderr, "system: %s\n", a->err);
+    }
+    a->ble = blelink_open();
+    const char *banner = NULL;
+    static char banner_buf[300];
+    if (!a->ble) {
+        banner = "No Bluetooth LE adapter found (or Bluetooth is off).";
+    } else if (a->err[0]) {
+        snprintf(banner_buf, sizeof(banner_buf), "System config problem: %s", a->err);
+        banner = banner_buf;
+    }
+    a->ui = ui_create(a->ble, &a->sys, banner);
+}
+
+static void app_frame(void *user, double now)
+{
+    ui_frame(((app_t *)user)->ui, now);
+}
+
+static void app_shutdown(void *user)
+{
+    app_t *a = user;
+    ui_destroy(a->ui);
+    blelink_close(a->ble);
+}
 
 int main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-
-    if (!glfwInit()) {
-        fprintf(stderr, "glfwInit failed\n");
-        return 1;
-    }
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-#ifdef __APPLE__
-    const char *glsl = "#version 150";
-#else
-    const char *glsl = "#version 130";
-#endif
-
-    float scale = ImGui_ImplGlfw_GetContentScaleForMonitor(glfwGetPrimaryMonitor());
-    GLFWwindow *win = glfwCreateWindow((int)(1100 * scale), (int)(720 * scale), "bletrack", NULL, NULL);
-    if (!win) {
-        fprintf(stderr, "window creation failed\n");
-        glfwTerminate();
-        return 1;
-    }
-    glfwMakeContextCurrent(win);
-    glfwSwapInterval(1);
-
-    igCreateContext(NULL);
-    ImGuiIO *io = igGetIO_Nil();
-    io->ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io->IniFilename = NULL;
-    igStyleColorsDark(NULL);
-    ImGuiStyle *style = igGetStyle();
-    ImGuiStyle_ScaleAllSizes(style, scale);
-    style->FontScaleDpi = scale;
-    ImGui_ImplGlfw_InitForOpenGL(win, true);
-    ImGui_ImplOpenGL3_Init(glsl);
-
-    static bt_system_t sys;
-    char err[256] = "";
-    if (!system_load_or_create(&sys, err, sizeof(err))) {
-        /* Still usable for scanning; adoption/auth will fail. */
-        fprintf(stderr, "system: %s\n", err);
-    }
-    blelink_t *ble = blelink_open();
-    const char *banner = NULL;
-    char banner_buf[300];
-    if (!ble) {
-        banner = "No Bluetooth LE adapter found (or Bluetooth is off).";
-    } else if (err[0]) {
-        snprintf(banner_buf, sizeof(banner_buf), "System config problem: %s", err);
-        banner = banner_buf;
-    }
-    ui_t *ui = ui_create(ble, &sys, banner);
-
-    while (!glfwWindowShouldClose(win)) {
-        glfwPollEvents();
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        igNewFrame();
-
-        ui_frame(ui, glfwGetTime());
-
-        igRender();
-        int w, h;
-        glfwGetFramebufferSize(win, &w, &h);
-        glViewport(0, 0, w, h);
-        glClearColor(0.1f, 0.1f, 0.12f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(igGetDrawData());
-        glfwSwapBuffers(win);
-    }
-
-    ui_destroy(ui);
-    blelink_close(ble);
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    igDestroyContext(NULL);
-    glfwDestroyWindow(win);
-    glfwTerminate();
-    return 0;
+    jcl_paths_set_app("bletrack");
+    static app_t app;
+    jcl_deskui_cfg_t cfg = {
+        .title = "bletrack",
+        .width = 1100,
+        .height = 720,
+        .init = app_init,
+        .frame = app_frame,
+        .shutdown = app_shutdown,
+        .user = &app,
+    };
+    return jcl_deskui_run(&cfg);
 }

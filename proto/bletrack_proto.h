@@ -10,17 +10,7 @@
 
 #define BLETRACK_PROTO_VERSION 1
 
-/*
- * Firmware images carry the board they were built for, right after
- * esp_app_desc_t (image offset 0x20 + 256). OTA refuses other boards'
- * images; the desktop app reads it to pick / check firmware.
- */
-#define BLETRACK_IMAGE_BOARD_OFFSET 0x120
-#define BLETRACK_IMAGE_BOARD_MAGIC  0x424c5442u /* "BTLB" */
-typedef struct {
-    uint32_t magic;
-    char     board[28];
-} bletrack_image_board_t;
+/* Firmware board descriptor: jcl-ota (jcl_ota_image.h). RPC framing: jcl-devrpc (jcl_rpc_proto.h). */
 
 /* ---- Node beacon (manufacturer specific advertising data) ---- */
 
@@ -76,16 +66,6 @@ BLETRACK_PACK_END
 #define BLETRACK_SVC  0x0001
 #define BLETRACK_RX   0x0002 /* write: app -> node */
 #define BLETRACK_TX   0x0003 /* notify: node -> app */
-
-/* RPC framing: byte 0 = [final:1][seq:7], then payload chunk. */
-#define BLETRACK_FRAME_FINAL     0x80
-#define BLETRACK_FRAME_SEQ_MASK  0x7f
-/* An attribute value is at most 512 bytes (Core spec), whatever the MTU. */
-#define BLETRACK_FRAME_MAX       512
-/* Frame size (header + payload) for a negotiated ATT MTU. */
-#define BLETRACK_FRAME_SIZE(mtu) ((mtu) - 3 < BLETRACK_FRAME_MAX ? (mtu) - 3 : BLETRACK_FRAME_MAX)
-#define BLETRACK_RPC_MAX_REQ     1536   /* app -> node message (incl. MQTT envelope) */
-#define BLETRACK_RPC_MAX_RESP    2048   /* node -> app message */
 
 /* ---- MQTT ---- */
 

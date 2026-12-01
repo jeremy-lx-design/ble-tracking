@@ -34,5 +34,3 @@ void       settings_untrack(settings_t *s, const char *addr);
 void settings_load(settings_t *s);
 void settings_save(const settings_t *s);
 
-/* Per-user config directory path for a file name. */
-void config_path(const char *file, char *out, int cap);

@@ -12,7 +12,9 @@
 
 #include "jcl_floorplan.h"
 #include "jcl_mqtt.h"
-#include "remote.h"
+#include "jcl_ota_host.h"
+#include "jcl_paths.h"
+#include "jcl_rpc_host.h"
 #include "jcl_apple.h"
 
 #define V2(x, y)        ((ImVec2_c){ (float)(x), (float)(y) })
@@ -25,7 +27,7 @@
 
 struct live {
     settings_t        *set;
-    const bt_system_t *sys;
+    const jcl_system_t *sys;
     jcl_mqtt_t            *m;
     tracker_t          trk;
     jcl_floorplan_t        fp;
@@ -71,7 +73,7 @@ struct live {
     live_rsp_cb        rsp_cb;
     void              *rsp_user;
     uint64_t           last_ts;
-    fwimage_t          fw;
+    jcl_fw_image_t          fw;
     char               fw_msg[200];
     ota_xfer_t         ota[TRK_MAX_NODES];
     char               place_msg[256];
@@ -101,7 +103,7 @@ static void load_floorplan(live_t *l)
     l->view_init = false;
 }
 
-live_t *live_create(settings_t *set, const bt_system_t *sys)
+live_t *live_create(settings_t *set, const jcl_system_t *sys)
 {
     live_t *l = calloc(1, sizeof(*l));
     l->set = set;
@@ -121,7 +123,7 @@ live_t *live_create(settings_t *set, const bt_system_t *sys)
     l->want = set->autoconnect && set->broker[0];
     if (set->firmware[0]) {
         char err[200];
-        if (!fwimage_load(&l->fw, set->firmware, err, sizeof(err))) {
+        if (!jcl_fw_image_load(&l->fw, set->firmware, err, sizeof(err))) {
             snprintf(l->fw_msg, sizeof(l->fw_msg), "%s", err);
         }
     }
@@ -135,7 +137,7 @@ void live_destroy(live_t *l)
     jcl_mqtt_free(l->m);
     trk_free(&l->trk);
     jcl_fp_free(&l->fp);
-    fwimage_free(&l->fw);
+    jcl_fw_image_free(&l->fw);
     free(l->cal);
     for (int k = 0; k < l->n_node_set; k++) cJSON_Delete(l->node_set[k].json);
     free(l);
@@ -215,16 +217,13 @@ static bool on_mgmt(live_t *l, const char *topic, const uint8_t *payload, size_t
         const cJSON *want = cJSON_GetObjectItemCaseSensitive(o, "len");
         if (cJSON_IsNumber(off) && cJSON_IsNumber(want) && off->valuedouble >= 0 &&
             (size_t)off->valuedouble < l->fw.size) {
-            size_t a = (size_t)off->valuedouble, k = (size_t)want->valuedouble;
-            if (k > 4096) k = 4096;
-            if (a + k > l->fw.size) k = l->fw.size - a;
-            uint8_t buf[4 + 4096];
-            buf[0] = (uint8_t)a; buf[1] = (uint8_t)(a >> 8); buf[2] = (uint8_t)(a >> 16); buf[3] = (uint8_t)(a >> 24);
-            memcpy(buf + 4, l->fw.data + a, k);
+            size_t a = (size_t)off->valuedouble;
+            uint8_t buf[JCL_OTA_HOST_CHUNK_MAX];
+            size_t n = jcl_ota_chunk(&l->fw, a, (size_t)want->valuedouble, buf);
             char t[200];
             snprintf(t, sizeof(t), "%s%s/ota/data", pre, id);
-            jcl_mqtt_publish(l->m, t, buf, 4 + k, false);
-            x->pct = (int)((a + k) * 100 / l->fw.size);
+            jcl_mqtt_publish(l->m, t, buf, n, false);
+            x->pct = (int)((a + n - 4) * 100 / l->fw.size);
             x->last = l->now;
         }
         cJSON_Delete(o);
@@ -241,7 +240,7 @@ static void on_msg(void *user, const char *topic, const uint8_t *payload, size_t
     l->messages++;
     if (on_mgmt(l, topic, payload, len)) return;
     if (trk_on_message(&l->trk, l->set->prefix, l->sys->id, topic, payload, len, l->now) && l->rec) {
-        fprintf(l->rec, "{\"t\":%lld,\"topic\":\"%s\",\"payload\":", (long long)epoch_ms(), topic);
+        fprintf(l->rec, "{\"t\":%lld,\"topic\":\"%s\",\"payload\":", (long long)jcl_epoch_ms(), topic);
         if (len) fwrite(payload, 1, len, l->rec); else fputs("null", l->rec);
         fputs("}\n", l->rec);
         l->rec_count++;
@@ -251,7 +250,7 @@ static void on_msg(void *user, const char *topic, const uint8_t *payload, size_t
 static void try_connect(live_t *l)
 {
     char cid[64], err[160], sub[160];
-    snprintf(cid, sizeof(cid), "bletrack-app-%08x", (unsigned)(epoch_ms() & 0xffffffff));
+    snprintf(cid, sizeof(cid), "bletrack-app-%08x", (unsigned)(jcl_epoch_ms() & 0xffffffff));
     jcl_mqtt_opts_t o = { 0 };
     o.uri = l->set->broker;
     o.client_id = cid;
@@ -330,7 +329,7 @@ static void start_recording(live_t *l)
     localtime_r(&t, &tmv);
 #endif
     strftime(name, sizeof(name), "record-%Y%m%d-%H%M%S.jsonl", &tmv);
-    config_path(name, l->rec_path, sizeof(l->rec_path));
+    jcl_config_path(name, l->rec_path, sizeof(l->rec_path));
     l->rec = fopen(l->rec_path, "wb");
     l->rec_count = 0;
 }
@@ -1186,7 +1185,7 @@ static void cal_save(live_t *l)
     char *txt = cJSON_Print(a);
     cJSON_Delete(a);
     char path[512];
-    config_path("calibration.json", path, sizeof(path));
+    jcl_config_path("calibration.json", path, sizeof(path));
     FILE *f = fopen(path, "wb");
     if (f) {
         fputs(txt, f);
@@ -1199,7 +1198,7 @@ static void cal_save(live_t *l)
 void live_load_calibration(live_t *l)
 {
     char path[512];
-    config_path("calibration.json", path, sizeof(path));
+    jcl_config_path("calibration.json", path, sizeof(path));
     FILE *f = fopen(path, "rb");
     if (!f) return;
     fseek(f, 0, SEEK_END);
@@ -1461,12 +1460,12 @@ static void ota_start(live_t *l, const trk_node_t *n)
     snprintf(x->id, sizeof(x->id), "%s", n->id);
     snprintf(x->state, sizeof(x->state), "starting");
     x->started = x->last = l->now;
-    x->start_id = 500000 + (int)(epoch_ms() % 400000);
+    x->start_id = 500000 + (int)(jcl_epoch_ms() % 400000);
 
     cJSON *p = cJSON_CreateObject();
     cJSON_AddNumberToObject(p, "size", (double)l->fw.size);
     cJSON_AddStringToObject(p, "sha256", l->fw.sha256);
-    char *env = remote_envelope(l->sys, x->start_id, "ota.start", p, &l->last_ts);
+    char *env = jcl_rpc_envelope(l->sys->key, JCL_SYSTEM_KEY_LEN, x->start_id, "ota.start", p, &l->last_ts);
     char t[200];
     snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
     jcl_mqtt_publish(l->m, t, env, strlen(env), false);
@@ -1564,7 +1563,7 @@ bool live_draw_network(live_t *l, char out_id[13], char out_name[32])
         for (int i = 0; i < TRK_MAX_NODES; i++) busy |= xfer_active(&l->ota[i]);
         if (busy) {
             snprintf(l->fw_msg, sizeof(l->fw_msg), "wait for the running updates to finish");
-        } else if (fwimage_load(&l->fw, l->set->firmware, err, sizeof(err))) {
+        } else if (jcl_fw_image_load(&l->fw, l->set->firmware, err, sizeof(err))) {
             l->fw_msg[0] = '\0';
             settings_save(l->set);
         } else {
@@ -1611,7 +1610,7 @@ const char *live_net_status(live_t *l, const char *node_id)
     const cJSON *s = live_node_settings(l, node_id);
     if (!s) return "unknown";
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s, "net.custom"))) return "own network";
-    const sys_net_t *n = &l->sys->net;
+    const jcl_sys_net_t *n = &l->sys->net;
     bool same = same_str(s, "wifi.ssid", n->ssid) && same_str(s, "mqtt.uri", n->mqtt_uri) &&
                 same_str(s, "mqtt.user", n->mqtt_user) &&
                 same_str(s, "mqtt.prefix", n->mqtt_prefix[0] ? n->mqtt_prefix : "bletrack");
@@ -1646,7 +1645,7 @@ int live_push_network(live_t *l, int *skipped_custom)
             custom++;
             continue;
         }
-        char *env = remote_envelope(l->sys, 910000 + i, "config.set", system_net_params(l->sys), &l->last_ts);
+        char *env = jcl_rpc_envelope(l->sys->key, JCL_SYSTEM_KEY_LEN, 910000 + i, "config.set", jcl_system_net_params(l->sys), &l->last_ts);
         char t[200];
         snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
         jcl_mqtt_publish(l->m, t, env, strlen(env), false);
@@ -1678,7 +1677,7 @@ static void send_node_positions(live_t *l)
         cJSON *p = cJSON_CreateObject();
         cJSON *pos = cJSON_AddArrayToObject(p, "pos");
         for (int k = 0; k < 3; k++) cJSON_AddItemToArray(pos, cJSON_CreateNumber(round(m->pos[k] * 1000) / 1000));
-        char *env = remote_envelope(l->sys, 900000 + i, "config.set", p, &l->last_ts);
+        char *env = jcl_rpc_envelope(l->sys->key, JCL_SYSTEM_KEY_LEN, 900000 + i, "config.set", p, &l->last_ts);
         char t[200];
         snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
         jcl_mqtt_publish(l->m, t, env, strlen(env), false);

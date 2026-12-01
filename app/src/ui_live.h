@@ -3,7 +3,7 @@
 #include <stdbool.h>
 
 #include "settings.h"
-#include "system.h"
+#include "jcl_system.h"
 #include "jcl_rftrack.h"
 
 #include "jcl_mqtt.h"
@@ -24,7 +24,7 @@ typedef struct {
     double started, last;
 } ota_xfer_t;
 
-live_t *live_create(settings_t *set, const bt_system_t *sys);
+live_t *live_create(settings_t *set, const jcl_system_t *sys);
 void    live_destroy(live_t *l);
 
 /* Pump MQTT, update the tracker (1 Hz), reconnect. Call every frame. */
