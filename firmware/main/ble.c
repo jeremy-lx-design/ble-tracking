@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "bletrack_proto.h"
+#include "config_svc.h"
+#include "esp_bt.h"
 #include "esp_log.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -11,6 +13,7 @@
 #include "node_config.h"
 #include "scanner.h"
 #include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "ble";
 
@@ -58,10 +61,38 @@ static int build_adv(uint8_t *buf, size_t cap)
     return n;
 }
 
+/* Scan response: the config service UUID, so the app can filter on it. */
+static int build_scan_rsp(uint8_t *buf)
+{
+    static const uint8_t uuid[16] = { BLETRACK_UUID128(BLETRACK_SVC) };
+    buf[0] = 17;
+    buf[1] = BLE_HS_ADV_TYPE_COMP_UUIDS128;
+    memcpy(&buf[2], uuid, 16);
+    return 18;
+}
+
+/* Map dBm to the controller's power level (same encoding on S3 and C6). */
+static void apply_tx_power(void)
+{
+    int dbm = node_config()->beacon_tx_dbm;
+    int lvl = dbm >= 20 ? 15 : (dbm + 24) / 3;
+#if CONFIG_IDF_TARGET_ESP32C6
+    if (lvl < 3) lvl = 3; /* C6 minimum is -15 dBm */
+#endif
+    if (lvl < 0) lvl = 0;
+    if (lvl > 15) lvl = 15;
+    esp_err_t err = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, (esp_power_level_t)lvl);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "tx power: %s", esp_err_to_name(err));
+    }
+}
+
 static void start_advertising(void)
 {
     uint8_t adv[BLE_HS_ADV_MAX_SZ];
     int len = build_adv(adv, sizeof(adv));
+    uint8_t rsp[BLE_HS_ADV_MAX_SZ];
+    int rsp_len = build_scan_rsp(rsp);
 
     if (ble_gap_adv_active()) {
         ble_gap_adv_stop();
@@ -69,6 +100,11 @@ static void start_advertising(void)
     int rc = ble_gap_adv_set_data(adv, len);
     if (rc != 0) {
         ESP_LOGE(TAG, "adv_set_data rc=%d", rc);
+        return;
+    }
+    rc = ble_gap_adv_rsp_set_data(rsp, rsp_len);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "adv_rsp_set_data rc=%d", rc);
         return;
     }
 
@@ -80,8 +116,9 @@ static void start_advertising(void)
         .itvl_max = itvl,
     };
     rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
-    if (rc != 0) {
-        ESP_LOGE(TAG, "adv_start rc=%d", rc);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        /* Fails with all connection slots used; retried on disconnect. */
+        ESP_LOGW(TAG, "adv_start rc=%d", rc);
     }
 }
 
@@ -122,13 +159,16 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         ESP_LOGI(TAG, "connect status=%d handle=%d", event->connect.status,
                  event->connect.conn_handle);
-        if (event->connect.status != 0) {
-            start_advertising();
+        if (event->connect.status == 0) {
+            config_svc_on_connect(event->connect.conn_handle);
         }
+        /* Advertising stops on connect; keep the beacon going. */
+        start_advertising();
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnect reason=0x%x", event->disconnect.reason);
+        config_svc_on_disconnect(event->disconnect.conn.conn_handle);
         start_advertising();
         return 0;
 
@@ -158,6 +198,7 @@ static void on_sync(void)
              addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], s_own_addr_type);
 
     s_synced = true;
+    apply_tx_power();
     start_advertising();
     start_scanning();
 }
@@ -182,7 +223,9 @@ void ble_start(void)
     ble_hs_cfg.reset_cb = on_reset;
 
     ble_svc_gap_init();
+    ble_svc_gatt_init();
     ble_svc_gap_device_name_set(node_config()->name);
+    config_svc_register();
 
     nimble_port_freertos_init(host_task);
 }
@@ -199,4 +242,18 @@ void ble_set_beacon_flags(uint8_t flags)
         int len = build_adv(adv, sizeof(adv));
         ble_gap_adv_set_data(adv, len);
     }
+}
+
+void ble_apply_config(void)
+{
+    ble_svc_gap_device_name_set(node_config()->name);
+    if (!s_synced) {
+        return;
+    }
+    apply_tx_power();
+    start_advertising(); /* stops and restarts with the new data/interval */
+    if (ble_gap_disc_active()) {
+        ble_gap_disc_cancel();
+    }
+    start_scanning();    /* no-op for beacon-only role */
 }

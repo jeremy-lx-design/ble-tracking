@@ -1,0 +1,23 @@
+menu "bletrack board"
+
+    config BLETRACK_LED_GPIO
+        int "WS2812 status LED GPIO (-1 = none)"
+        range -1 48
+        default 48 if IDF_TARGET_ESP32S3
+        default 8 if IDF_TARGET_ESP32C6
+        default -1
+        help
+            GPIO of the addressable RGB status LED. ESP32-S3-DevKitC-1 v1.0
+            uses 48, v1.1 uses 38. ESP32-C6-DevKitC-1 uses 8.
+
+    config BLETRACK_BUTTON_GPIO
+        int "Button GPIO (-1 = none)"
+        range -1 48
+        default 0 if IDF_TARGET_ESP32S3
+        default 9 if IDF_TARGET_ESP32C6
+        default -1
+        help
+            Active-low button (BOOT on dev kits). Short press toggles the
+            LED; hold 10 s for factory reset.
+
+endmenu

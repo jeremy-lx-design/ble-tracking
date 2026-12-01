@@ -2,16 +2,25 @@
 #include <sys/time.h>
 
 #include "ble.h"
+#include "config_svc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "net.h"
 #include "node_config.h"
 #include "report.h"
+#include "reporter.h"
 #include "scanner.h"
+#include "stats.h"
+#include "ui.h"
 
 static const char *TAG = "main";
+
+#define STATUS_EVERY_MS 30000
+
+volatile node_stats_t g_stats;
 
 /* Epoch ms once SNTP has set the clock, uptime ms before that. */
 static int64_t now_ms(void)
@@ -36,19 +45,41 @@ static void report_task(void *arg)
     }
 
     TickType_t last = xTaskGetTickCount();
+    uint32_t since_status = 0;
+    uint32_t since_log = 0;
     for (;;) {
         uint32_t period = node_config()->report_period_ms;
         vTaskDelayUntil(&last, pdMS_TO_TICKS(period));
 
         scanner_stats_t st;
         int n = scanner_flush(entries, SCANNER_MAX_DEVICES, &st);
-        int len = report_build_json(json, json_cap, now_ms(), period, entries, n);
+        g_stats.adv_per_s = st.adv_total * 1000 / period;
+        g_stats.devices = n;
+        g_stats.tracked = st.tracked;
 
-        /* No transport yet: summarize on the console. */
-        ESP_LOGI(TAG, "window: %d devices, %lu adv (%lu dropped), %u tracked, %d B json, heap %lu",
-                 n, (unsigned long)st.adv_total, (unsigned long)st.adv_dropped, st.tracked,
-                 len, (unsigned long)esp_get_free_heap_size());
-        ESP_LOGD(TAG, "%s", json);
+        if (reporter_connected()) {
+            int len = report_build_json(json, json_cap, now_ms(), period, entries, n);
+            if (len > 0 && reporter_publish_report(json, len)) {
+                g_stats.reports_sent++;
+            } else {
+                g_stats.reports_failed++;
+            }
+        }
+
+        since_status += period;
+        if (since_status >= STATUS_EVERY_MS) {
+            since_status = 0;
+            reporter_publish_status();
+        }
+
+        since_log += period;
+        if (since_log >= 10000) {
+            since_log = 0;
+            ESP_LOGI(TAG, "%lu adv/s, %u devices, %u tracked, wifi=%d mqtt=%d sent=%lu heap=%lu",
+                     (unsigned long)g_stats.adv_per_s, g_stats.devices, g_stats.tracked,
+                     net_connected(), reporter_connected(), (unsigned long)g_stats.reports_sent,
+                     (unsigned long)esp_get_free_heap_size());
+        }
     }
 }
 
@@ -58,7 +89,11 @@ void app_main(void)
     ESP_LOGI(TAG, "bletrack node %s (%s)", node_id(), node_config()->name);
 
     scanner_init();
+    net_init();
     ble_start();
+    config_svc_start();
+    reporter_init();
+    ui_start();
 
     xTaskCreate(report_task, "report", 4096, NULL, 5, NULL);
 }

@@ -37,12 +37,13 @@ struct __attribute__((packed)) bletrack_beacon {
 
 /* ---- Config GATT service ----
  * Base UUID 0c42xxxx-b856-4883-b4ea-73cd84d48ed6.
- * Bytes are in NimBLE / little-endian order (reverse of the string form).
+ * BLETRACK_UUID128() expands to the 16 bytes (no braces) in little-endian
+ * order, the reverse of the string form.
  */
 #define BLETRACK_UUID128(x16)                                              \
-    { 0xd6, 0x8e, 0xd4, 0x84, 0xcd, 0x73, 0xea, 0xb4,                      \
-      0x83, 0x48, 0x56, 0xb8, (uint8_t)((x16) & 0xff),                     \
-      (uint8_t)((x16) >> 8), 0x42, 0x0c }
+    0xd6, 0x8e, 0xd4, 0x84, 0xcd, 0x73, 0xea, 0xb4,                        \
+    0x83, 0x48, 0x56, 0xb8, (uint8_t)((x16) & 0xff),                       \
+    (uint8_t)((x16) >> 8), 0x42, 0x0c
 
 #define BLETRACK_UUID_SVC_STR "0c420001-b856-4883-b4ea-73cd84d48ed6"
 #define BLETRACK_UUID_RX_STR  "0c420002-b856-4883-b4ea-73cd84d48ed6"

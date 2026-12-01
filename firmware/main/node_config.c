@@ -23,6 +23,7 @@ static void set_defaults(node_config_t *c)
     c->version = NODE_CONFIG_VERSION;
     snprintf(c->name, sizeof(c->name), "bletrack-%s", s_node_id + 8);
     c->role = BLETRACK_ROLE_SCANNER;
+    c->led_enabled = true;
     strcpy(c->mqtt_prefix, BLETRACK_MQTT_DEFAULT_PREFIX);
     strcpy(c->ntp_server, "pool.ntp.org");
 

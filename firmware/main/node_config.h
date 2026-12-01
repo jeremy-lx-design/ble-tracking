@@ -21,6 +21,7 @@ typedef struct {
     char name[NODE_NAME_MAX];
     float pos[3];           /* meters, x/y/z in the floorplan frame */
     uint8_t role;           /* enum bletrack_role */
+    bool led_enabled;
 
     /* adoption */
     bool adopted;
@@ -49,7 +50,7 @@ typedef struct {
     int8_t beacon_tx_1m_dbm;
 } node_config_t;
 
-#define NODE_CONFIG_VERSION 1
+#define NODE_CONFIG_VERSION 2
 
 /* Load from NVS (or defaults). Must be called once at boot. */
 esp_err_t node_config_init(void);

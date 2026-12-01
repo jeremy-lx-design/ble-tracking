@@ -5,6 +5,10 @@ idf_component_register(
         "ble.c"
         "scanner.c"
         "report.c"
+        "config_svc.c"
+        "net.c"
+        "reporter.c"
+        "ui.c"
     INCLUDE_DIRS
         "."
         "../../proto"
@@ -13,4 +17,12 @@ idf_component_register(
         nvs_flash
         esp_timer
         esp_system
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_app_format
+        esp_driver_gpio
+        mqtt
+        json
+        mbedtls
 )
