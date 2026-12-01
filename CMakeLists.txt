@@ -1,4 +1,5 @@
-# Desktop builds: the config/viewer app and the hub. (Firmware: see firmware/, ESP-IDF.)
+# Desktop builds: the config/viewer app, the scene editor and the hub.
+# (Firmware: see firmware/, ESP-IDF.)
 cmake_minimum_required(VERSION 3.20)
 project(bletrack C CXX)
 
@@ -8,6 +9,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(BLETRACK_BUILD_APP "Build the desktop app" ON)
+option(BLETRACK_BUILD_EDITOR "Build the scene editor" ON)
 option(BLETRACK_BUILD_HUB "Build the hub" ON)
 
 include(FetchContent)
@@ -34,8 +36,54 @@ else()
     target_link_libraries(bletrack_common PUBLIC m)
 endif()
 
+# ---- GUI dependencies (app + editor) ----
+if(BLETRACK_BUILD_APP OR BLETRACK_BUILD_EDITOR)
+    # cimgui (docking branch) + its pinned Dear ImGui submodule. MIT.
+    FetchContent_Declare(cimgui
+        GIT_REPOSITORY https://github.com/cimgui/cimgui.git
+        GIT_TAG        2a6a93fccd10f275ee9206167dc9698f6f00fac1
+        GIT_SUBMODULES imgui
+        GIT_SHALLOW    FALSE
+        SOURCE_SUBDIR  _no_cmake_)  # sources only; built below
+
+    # GLFW 3.4. zlib license.
+    FetchContent_Declare(glfw
+        URL https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz)
+
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(glfw cimgui)
+
+    set(IMGUI_DIR ${cimgui_SOURCE_DIR}/imgui)
+    add_library(cimgui STATIC
+        ${cimgui_SOURCE_DIR}/cimgui.cpp
+        ${cimgui_SOURCE_DIR}/cimgui_impl.cpp
+        ${IMGUI_DIR}/imgui.cpp
+        ${IMGUI_DIR}/imgui_draw.cpp
+        ${IMGUI_DIR}/imgui_widgets.cpp
+        ${IMGUI_DIR}/imgui_tables.cpp
+        ${IMGUI_DIR}/imgui_demo.cpp
+        ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+        ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+    target_include_directories(cimgui PUBLIC ${cimgui_SOURCE_DIR} ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+    target_compile_definitions(cimgui PUBLIC
+        IMGUI_DISABLE_OBSOLETE_FUNCTIONS=1
+        CIMGUI_NO_EXPORT
+        "IMGUI_IMPL_API=extern \"C\""
+        CIMGUI_USE_GLFW
+        CIMGUI_USE_OPENGL3)
+    find_package(OpenGL REQUIRED)
+    target_link_libraries(cimgui PUBLIC glfw OpenGL::GL)
+endif()
+
 if(BLETRACK_BUILD_APP)
     add_subdirectory(app)
+endif()
+if(BLETRACK_BUILD_EDITOR)
+    add_subdirectory(editor)
 endif()
 if(BLETRACK_BUILD_HUB)
     add_subdirectory(hub)

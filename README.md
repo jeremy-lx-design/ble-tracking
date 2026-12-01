@@ -27,6 +27,7 @@ pressure, sound level, UWB ranging.
 |---------------|--------------------------------------------------------------|
 | `firmware/`   | Node firmware (ESP-IDF, C)                                   |
 | `app/`        | Desktop config + viewer app (C)                              |
+| `editor/`     | 3D scene editor: clean up a scanned floorplan, place markers |
 | `hub/`        | Report ingest and positioning                                |
 | `floorplan/`  | Tools to build a floorplan, e.g. from a phone LiDAR scan     |
 | `data/`       | Local, untracked data (scans, floorplans, captures)          |
@@ -53,8 +54,9 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-This builds `bletrack` (the app) and `bletrack-hub`. Use
-`-DBLETRACK_BUILD_APP=OFF` to build only the hub (e.g. on a server).
+This builds `bletrack` (the app), `bletrack-scene` (the scene editor) and
+`bletrack-hub`. Use `-DBLETRACK_BUILD_APP=OFF -DBLETRACK_BUILD_EDITOR=OFF` to
+build only the hub (e.g. on a server).
 
 Windows needs Visual Studio 2022 (C++/WinRT, Windows SDK) for the app's BLE
 backend. Linux (BlueZ) and macOS (CoreBluetooth) BLE backends are not written
@@ -68,7 +70,10 @@ yet; the hub builds everywhere.
 3. *Network* tab: scan, pick your Wi-Fi, enter the password and your MQTT
    broker, *Apply*. The node reboots and connects (LED dim green).
 4. In the app's *Live data* section, enter the same broker and *Connect*.
-5. Load a floorplan (see `docs/examples/floorplan.json`), then for each node:
+5. Make a floorplan: scan your place with a phone LiDAR app, convert it with
+   `floorplan/scan_to_scene.py`, clean it up in `bletrack-scene` and *Export
+   plan* (or hand-write one, see `docs/examples/floorplan.json`). Load it in
+   the app, then for each node:
    connect to it and use *Map > Place* to click its position (or type it in
    *General*).
 6. *Map*, *Devices* and *Links* show live data. *Record* saves every node

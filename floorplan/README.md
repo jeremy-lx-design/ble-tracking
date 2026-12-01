@@ -43,4 +43,8 @@ scan's orientation instead of aligning the main walls to x).
    footprint rasterised and decomposed into rectangles; round clusters become
    cylinders. Type is guessed from size and height.
 
+Then open `<name>.scene.json` in `bletrack-scene` (drag the file onto the
+window, or pass it on the command line) to fix labels, walls and openings, add
+calibration / node markers, and *Export plan* to regenerate the floorplan.
+
 Scans of your own place stay in `data/` (git-ignored).
