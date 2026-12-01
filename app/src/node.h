@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "blelink.h"
+#include "mqtt.h"
 #include "cJSON.h"
 #include "system.h"
 
@@ -39,6 +40,13 @@ typedef struct {
     int                next_id;
     node_req_t        *pending;
 
+    /* remote (MQTT) transport instead of BLE */
+    bool               remote;
+    mqtt_t            *mq;
+    char               node_id[13];
+    char               topic_cmd[160];
+    uint64_t           last_ts;
+
     cJSON             *info;     /* last info result */
     cJSON             *config;   /* last config.get result */
     cJSON             *stats;    /* last stats result */
@@ -47,6 +55,13 @@ typedef struct {
 
 void node_open(node_t *n, blelink_t *ble, const bt_system_t *sys, uint64_t addr, const char *name);
 void node_close(node_t *n);
+
+/* Open a session over MQTT (adopted nodes on the network; requests are signed). */
+void node_open_remote(node_t *n, mqtt_t *mq, const bt_system_t *sys, const char *prefix,
+                      const char *node_id, const char *name);
+
+/* Feed an MQTT response (.../node/<id>/rsp); returns true if it was ours. */
+bool node_handle_rsp(node_t *n, const char *node_id, const char *json);
 
 /* Feed a blelink event; returns true if it belonged to this node. */
 bool node_handle_event(node_t *n, const blelink_event_t *ev);

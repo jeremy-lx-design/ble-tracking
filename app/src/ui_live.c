@@ -12,6 +12,7 @@
 
 #include "floorplan.h"
 #include "mqtt.h"
+#include "remote.h"
 
 #define V2(x, y)        ((ImVec2_c){ (float)(x), (float)(y) })
 #define V4(r, g, b, a)  ((ImVec4_c){ (float)(r), (float)(g), (float)(b), (float)(a) })
@@ -48,14 +49,15 @@ struct live {
     char               filter[64];
     int                min_rssi;
     bool               only_pos;
-};
 
-static long long epoch_ms(void)
-{
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+    /* remote management */
+    live_rsp_cb        rsp_cb;
+    void              *rsp_user;
+    uint64_t           last_ts;
+    fwimage_t          fw;
+    char               fw_msg[200];
+    ota_xfer_t         ota[TRK_MAX_NODES];
+};
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle / MQTT                                                    */
@@ -87,6 +89,12 @@ live_t *live_create(settings_t *set, const bt_system_t *sys)
     snprintf(l->status, sizeof(l->status), "not connected");
     load_floorplan(l);
     l->want = set->autoconnect && set->broker[0];
+    if (set->firmware[0]) {
+        char err[200];
+        if (!fwimage_load(&l->fw, set->firmware, err, sizeof(err))) {
+            snprintf(l->fw_msg, sizeof(l->fw_msg), "%s", err);
+        }
+    }
     return l;
 }
 
@@ -97,6 +105,7 @@ void live_destroy(live_t *l)
     mqtt_free(l->m);
     trk_free(&l->trk);
     fp_free(&l->fp);
+    fwimage_free(&l->fw);
     free(l);
 }
 
@@ -105,12 +114,89 @@ const tracker_t *live_tracker(const live_t *l)
     return &l->trk;
 }
 
+static ota_xfer_t *find_xfer(live_t *l, const char *id)
+{
+    for (int i = 0; i < TRK_MAX_NODES; i++) {
+        if (l->ota[i].used && strcmp(l->ota[i].id, id) == 0) return &l->ota[i];
+    }
+    return NULL;
+}
+
+/* .../node/<id>/<kind>: rsp, ota, ota/req (status/report go to the tracker). */
+static bool on_mgmt(live_t *l, const char *topic, const uint8_t *payload, size_t len)
+{
+    char pre[160];
+    int n = snprintf(pre, sizeof(pre), "%s/%s/node/", l->set->prefix, l->sys->id);
+    if (strncmp(topic, pre, (size_t)n) != 0 || strlen(topic) < (size_t)n + 14) return false;
+    char id[13];
+    memcpy(id, topic + n, 12);
+    id[12] = '\0';
+    const char *kind = topic + n + 13;
+    char *json = malloc(len + 1);
+    memcpy(json, payload, len);
+    json[len] = '\0';
+    bool mine = true;
+    ota_xfer_t *x = find_xfer(l, id);
+
+    if (strcmp(kind, "rsp") == 0) {
+        cJSON *o = cJSON_Parse(json);
+        const cJSON *rid = cJSON_GetObjectItemCaseSensitive(o, "id");
+        if (x && cJSON_IsNumber(rid) && rid->valueint == x->start_id) {
+            const cJSON *e = cJSON_GetObjectItemCaseSensitive(o, "e");
+            if (e) {
+                const cJSON *m = cJSON_GetObjectItemCaseSensitive(e, "msg");
+                snprintf(x->state, sizeof(x->state), "failed");
+                snprintf(x->msg, sizeof(x->msg), "%s", cJSON_IsString(m) ? m->valuestring : "refused");
+            } else {
+                snprintf(x->state, sizeof(x->state), "accepted");
+            }
+        } else if (l->rsp_cb) {
+            l->rsp_cb(l->rsp_user, id, json, len);
+        }
+        cJSON_Delete(o);
+    } else if (strcmp(kind, "ota") == 0 && x) {
+        cJSON *o = cJSON_Parse(json);
+        const cJSON *st = cJSON_GetObjectItemCaseSensitive(o, "state");
+        const cJSON *pct = cJSON_GetObjectItemCaseSensitive(o, "pct");
+        const cJSON *m = cJSON_GetObjectItemCaseSensitive(o, "msg");
+        if (cJSON_IsString(st)) snprintf(x->state, sizeof(x->state), "%s", st->valuestring);
+        if (cJSON_IsNumber(pct)) x->pct = pct->valueint;
+        if (cJSON_IsString(m)) snprintf(x->msg, sizeof(x->msg), "%s", m->valuestring);
+        x->last = l->now;
+        cJSON_Delete(o);
+    } else if (strcmp(kind, "ota/req") == 0 && x && l->fw.data) {
+        cJSON *o = cJSON_Parse(json);
+        const cJSON *off = cJSON_GetObjectItemCaseSensitive(o, "off");
+        const cJSON *want = cJSON_GetObjectItemCaseSensitive(o, "len");
+        if (cJSON_IsNumber(off) && cJSON_IsNumber(want) && off->valuedouble >= 0 &&
+            (size_t)off->valuedouble < l->fw.size) {
+            size_t a = (size_t)off->valuedouble, k = (size_t)want->valuedouble;
+            if (k > 4096) k = 4096;
+            if (a + k > l->fw.size) k = l->fw.size - a;
+            uint8_t buf[4 + 4096];
+            buf[0] = (uint8_t)a; buf[1] = (uint8_t)(a >> 8); buf[2] = (uint8_t)(a >> 16); buf[3] = (uint8_t)(a >> 24);
+            memcpy(buf + 4, l->fw.data + a, k);
+            char t[200];
+            snprintf(t, sizeof(t), "%s%s/ota/data", pre, id);
+            mqtt_publish(l->m, t, buf, 4 + k, false);
+            x->pct = (int)((a + k) * 100 / l->fw.size);
+            x->last = l->now;
+        }
+        cJSON_Delete(o);
+    } else {
+        mine = false;
+    }
+    free(json);
+    return mine;
+}
+
 static void on_msg(void *user, const char *topic, const uint8_t *payload, size_t len)
 {
     live_t *l = user;
     l->messages++;
+    if (on_mgmt(l, topic, payload, len)) return;
     if (trk_on_message(&l->trk, l->set->prefix, l->sys->id, topic, payload, len, l->now) && l->rec) {
-        fprintf(l->rec, "{\"t\":%lld,\"topic\":\"%s\",\"payload\":", epoch_ms(), topic);
+        fprintf(l->rec, "{\"t\":%lld,\"topic\":\"%s\",\"payload\":", (long long)epoch_ms(), topic);
         if (len) fwrite(payload, 1, len, l->rec); else fputs("null", l->rec);
         fputs("}\n", l->rec);
         l->rec_count++;
@@ -132,7 +218,7 @@ static void try_connect(live_t *l)
         l->next_retry = l->now + 5;
         return;
     }
-    snprintf(sub, sizeof(sub), "%s/%s/node/+/+", l->set->prefix, l->sys->id);
+    snprintf(sub, sizeof(sub), "%s/%s/node/#", l->set->prefix, l->sys->id);
     mqtt_subscribe(l->m, sub);
     snprintf(l->status, sizeof(l->status), "connected");
 }
@@ -646,4 +732,171 @@ void live_draw_links(live_t *l)
         }
         igEndTable();
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Remote management                                                   */
+
+mqtt_t *live_mqtt(live_t *l)
+{
+    return l->m;
+}
+
+const char *live_prefix(const live_t *l)
+{
+    return l->set->prefix;
+}
+
+void live_set_rsp_handler(live_t *l, live_rsp_cb cb, void *user)
+{
+    l->rsp_cb = cb;
+    l->rsp_user = user;
+}
+
+static bool xfer_active(const ota_xfer_t *x)
+{
+    return x && x->used && strcmp(x->state, "failed") != 0 && strcmp(x->state, "done") != 0;
+}
+
+static void ota_start(live_t *l, const trk_node_t *n)
+{
+    ota_xfer_t *x = find_xfer(l, n->id);
+    if (!x) {
+        for (int i = 0; i < TRK_MAX_NODES && !x; i++) if (!l->ota[i].used) x = &l->ota[i];
+    }
+    if (!x || !l->fw.data || !mqtt_connected(l->m)) return;
+    memset(x, 0, sizeof(*x));
+    x->used = true;
+    snprintf(x->id, sizeof(x->id), "%s", n->id);
+    snprintf(x->state, sizeof(x->state), "starting");
+    x->started = x->last = l->now;
+    x->start_id = 500000 + (int)(epoch_ms() % 400000);
+
+    cJSON *p = cJSON_CreateObject();
+    cJSON_AddNumberToObject(p, "size", (double)l->fw.size);
+    cJSON_AddStringToObject(p, "sha256", l->fw.sha256);
+    char *env = remote_envelope(l->sys, x->start_id, "ota.start", p, &l->last_ts);
+    char t[200];
+    snprintf(t, sizeof(t), "%s/%s/node/%s/cmd", l->set->prefix, l->sys->id, n->id);
+    mqtt_publish(l->m, t, env, strlen(env), false);
+    cJSON_free(env);
+}
+
+static void ota_housekeeping(live_t *l)
+{
+    for (int i = 0; i < TRK_MAX_NODES; i++) {
+        ota_xfer_t *x = &l->ota[i];
+        if (!x->used) continue;
+        int ni = trk_find_node(&l->trk, x->id);
+        const trk_node_t *n = ni >= 0 ? &l->trk.nodes[ni] : NULL;
+        if (strcmp(x->state, "rebooting") == 0 && n && l->fw.data && strcmp(n->fw, l->fw.version) == 0 &&
+            n->last_status > x->last) {
+            snprintf(x->state, sizeof(x->state), "done");
+        } else if (xfer_active(x) && l->now - x->last > 60) {
+            snprintf(x->state, sizeof(x->state), "failed");
+            snprintf(x->msg, sizeof(x->msg), "no progress for 60 s");
+        }
+    }
+}
+
+bool live_draw_network(live_t *l, char out_id[13], char out_name[32])
+{
+    bool clicked = false;
+    ota_housekeeping(l);
+
+    igSeparatorText("On the network");
+    if (!mqtt_connected(l->m)) {
+        igTextDisabled("Connect to the broker (Live data) to manage nodes remotely.");
+        return false;
+    }
+    int outdated = 0;
+    if (igBeginTable("netnodes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH, V2(0, 0), 0)) {
+        igTableSetupColumn("Node", ImGuiTableColumnFlags_WidthStretch, 0, 0);
+        igTableSetupColumn("Firmware", ImGuiTableColumnFlags_WidthFixed, 150, 0);
+        igTableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 125, 0);
+        igTableHeadersRow();
+        for (int i = 0; i < l->trk.n_nodes; i++) {
+            const trk_node_t *n = &l->trk.nodes[i];
+            ota_xfer_t *x = find_xfer(l, n->id);
+            bool same = l->fw.data && strcmp(n->fw, l->fw.version) == 0;
+            if (l->fw.data && n->online && n->ota && !same && !xfer_active(x)) outdated++;
+            igPushID_Str(n->id);
+            igTableNextRow(0, 0);
+            igTableNextColumn();
+            igTextColored(n->online ? COL_OK : V4(0.6, 0.6, 0.6, 1), "%s", n->name[0] ? n->name : n->id);
+            igTableNextColumn();
+            if (!n->fw[0]) {
+                igTextDisabled("?");
+            } else if (!n->ota) {
+                igTextColored(COL_WARN, "%.13s (USB)", n->fw);
+                if (igIsItemHovered(0)) {
+                    igSetTooltip("Old flash layout without an OTA slot: flash once over USB.\n"
+                                 "After that, updates are remote.");
+                }
+            } else {
+                igTextColored(same || !l->fw.data ? V4(0.8, 0.8, 0.8, 1) : COL_WARN, "%.13s %s", n->fw, n->slot);
+            }
+            igTableNextColumn();
+            if (xfer_active(x)) {
+                char ov[32];
+                snprintf(ov, sizeof(ov), "%s %d%%", x->state, x->pct);
+                igProgressBar(x->pct / 100.0f, V2(-1, 0), ov);
+            } else {
+                igBeginDisabled(!n->online);
+                if (igSmallButton("Configure")) {
+                    snprintf(out_id, 13, "%s", n->id);
+                    snprintf(out_name, 32, "%s", n->name);
+                    clicked = true;
+                }
+                igEndDisabled();
+                igSameLine(0, -1);
+                igBeginDisabled(!n->online || !n->ota || !l->fw.data || same);
+                if (igSmallButton("Update")) ota_start(l, n);
+                igEndDisabled();
+                if (x && x->used && (strcmp(x->state, "failed") == 0 || strcmp(x->state, "done") == 0)) {
+                    bool ok = strcmp(x->state, "done") == 0;
+                    igTextColored(ok ? COL_OK : COL_BAD, "%s%s%s", x->state, ok ? "" : ": ", ok ? "" : x->msg);
+                    if (!ok && igIsItemHovered(0)) igSetTooltip("%s", x->msg);
+                }
+            }
+            igPopID();
+        }
+        igEndTable();
+    }
+
+    igSeparatorText("Firmware");
+    igInputTextWithHint("##fw", "path to bletrack-node.bin", l->set->firmware, sizeof(l->set->firmware), 0, NULL, NULL);
+    igSameLine(0, -1);
+    if (igButton("Load##fw", V2(0, 0))) {
+        char err[200];
+        bool busy = false;
+        for (int i = 0; i < TRK_MAX_NODES; i++) busy |= xfer_active(&l->ota[i]);
+        if (busy) {
+            snprintf(l->fw_msg, sizeof(l->fw_msg), "wait for the running updates to finish");
+        } else if (fwimage_load(&l->fw, l->set->firmware, err, sizeof(err))) {
+            l->fw_msg[0] = '\0';
+            settings_save(l->set);
+        } else {
+            snprintf(l->fw_msg, sizeof(l->fw_msg), "%s", err);
+        }
+    }
+    if (l->fw.data) {
+        igTextDisabled("%s %s, %.0f KB", l->fw.project, l->fw.version, l->fw.size / 1024.0);
+        igBeginDisabled(outdated == 0);
+        char lab[48];
+        snprintf(lab, sizeof(lab), "Update all (%d)", outdated);
+        if (igButton(lab, V2(0, 0))) {
+            for (int i = 0; i < l->trk.n_nodes; i++) {
+                const trk_node_t *n = &l->trk.nodes[i];
+                if (n->online && n->ota && strcmp(n->fw, l->fw.version) != 0 && !xfer_active(find_xfer(l, n->id))) {
+                    ota_start(l, n);
+                }
+            }
+        }
+        igEndDisabled();
+    }
+    if (l->fw_msg[0]) {
+        igTextColored(COL_BAD, "%s", l->fw_msg);
+    }
+    return clicked;
 }

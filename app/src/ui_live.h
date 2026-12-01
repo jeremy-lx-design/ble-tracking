@@ -6,7 +6,23 @@
 #include "system.h"
 #include "tracker.h"
 
+#include "mqtt.h"
+
 typedef struct live live_t;
+
+/* Response to a remote RPC (.../node/<id>/rsp), for node sessions. */
+typedef void (*live_rsp_cb)(void *user, const char *node_id, const char *json, size_t len);
+
+/* One firmware update in progress. */
+typedef struct {
+    bool   used;
+    char   id[13];
+    int    start_id;
+    char   state[16];   /* starting, accepted, erasing, downloading, verifying, rebooting, done, failed */
+    int    pct;
+    char   msg[96];
+    double started, last;
+} ota_xfer_t;
 
 live_t *live_create(settings_t *set, const bt_system_t *sys);
 void    live_destroy(live_t *l);
@@ -26,3 +42,13 @@ void    live_draw_devices(live_t *l);
 void    live_draw_links(live_t *l);
 
 const tracker_t *live_tracker(const live_t *l);
+
+mqtt_t     *live_mqtt(live_t *l);
+const char *live_prefix(const live_t *l);
+void        live_set_rsp_handler(live_t *l, live_rsp_cb cb, void *user);
+
+/*
+ * Sidebar: nodes seen on the network (MQTT) with firmware versions and OTA
+ * updates. Returns true when "Configure" was clicked (out_id / out_name).
+ */
+bool live_draw_network(live_t *l, char out_id[13], char out_name[32]);

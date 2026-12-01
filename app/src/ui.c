@@ -90,6 +90,9 @@ struct ui {
     double       reconnect_at;  /* auto-reconnect after a reboot */
     uint64_t     reconnect_addr;
     char         reconnect_name[32];
+    bool         reconnect_remote;
+    char         reconnect_id[13];
+    bool         select_configure;
 
     bool         show_key;
 
@@ -108,6 +111,8 @@ static void toast(ui_t *ui, const char *fmt, ...)
     ui->toast_until = ui->now + 6.0;
 }
 
+static void on_rsp(void *user, const char *node_id, const char *json, size_t len);
+
 ui_t *ui_create(blelink_t *ble, bt_system_t *sys, const char *startup_error)
 {
     ui_t *ui = calloc(1, sizeof(*ui));
@@ -123,6 +128,7 @@ ui_t *ui_create(blelink_t *ble, bt_system_t *sys, const char *startup_error)
     }
     settings_load(&ui->set);
     ui->live = live_create(&ui->set, sys);
+    live_set_rsp_handler(ui->live, on_rsp, ui);
     return ui;
 }
 
@@ -184,6 +190,33 @@ static void connect_to(ui_t *ui, uint64_t addr, const char *name)
     ui->n_aps = 0;
     ui->reconnect_at = 0;
     node_open(&ui->node, ui->ble, ui->sys, addr, name);
+    ui->select_configure = true;
+}
+
+static void connect_remote(ui_t *ui, const char *id, const char *name)
+{
+    ui->form_src = NULL;
+    ui->n_aps = 0;
+    ui->reconnect_at = 0;
+    node_open_remote(&ui->node, live_mqtt(ui->live), ui->sys, live_prefix(ui->live), id, name);
+    ui->select_configure = true;
+}
+
+static void schedule_reconnect(ui_t *ui)
+{
+    /* over the network the node also has to rejoin Wi-Fi and the broker */
+    ui->reconnect_at = ui->now + (ui->node.remote ? 15.0 : REBOOT_WAIT_S);
+    ui->reconnect_addr = ui->node.addr;
+    ui->reconnect_remote = ui->node.remote;
+    snprintf(ui->reconnect_id, sizeof(ui->reconnect_id), "%s", ui->node.node_id);
+    snprintf(ui->reconnect_name, sizeof(ui->reconnect_name), "%s", ui->node.name);
+}
+
+static void on_rsp(void *user, const char *node_id, const char *json, size_t len)
+{
+    ui_t *ui = user;
+    (void)len;
+    node_handle_rsp(&ui->node, node_id, json);
 }
 
 static void flag(const char *label, bool on, ImVec4_c on_col)
@@ -338,9 +371,7 @@ static void on_saved(void *user, const cJSON *res, const cJSON *err)
     if (jbool(res, "reboot")) {
         toast(ui, "Saved. Node is rebooting to apply network settings...");
         ui->node.rebooting = true;
-        ui->reconnect_at = ui->now + REBOOT_WAIT_S;
-        ui->reconnect_addr = ui->node.addr;
-        snprintf(ui->reconnect_name, sizeof(ui->reconnect_name), "%s", ui->node.name);
+        schedule_reconnect(ui);
     } else {
         toast(ui, "Saved");
         node_refresh_config(&ui->node);
@@ -394,9 +425,7 @@ static void on_reboot(void *user, const cJSON *res, const cJSON *err)
         return;
     }
     ui->node.rebooting = true;
-    ui->reconnect_at = ui->now + REBOOT_WAIT_S;
-    ui->reconnect_addr = ui->node.addr;
-    snprintf(ui->reconnect_name, sizeof(ui->reconnect_name), "%s", ui->node.name);
+    schedule_reconnect(ui);
 }
 
 static void on_factory_reset(void *user, const cJSON *res, const cJSON *err)
@@ -624,7 +653,7 @@ static void draw_node(ui_t *ui)
     blelink_addr_str(n->addr, addr);
     igText("%s", n->name[0] ? n->name : "(no name)");
     igSameLine(0, -1);
-    igTextDisabled("%s", addr);
+    igTextDisabled("%s%s", addr, n->remote ? "  (over the network)" : "  (Bluetooth)");
 
     ImVec4_c col = n->state == NODE_READY ? COL_OK : n->state == NODE_FAILED ? COL_BAD : COL_WARN;
     igTextColored(col, "%s", n->status);
@@ -641,8 +670,8 @@ static void draw_node(ui_t *ui)
         }
         igSameLine(0, -1);
     }
-    if (n->conn > 0 || n->state == NODE_FAILED) {
-        if (igButton(n->conn > 0 ? "Disconnect" : "Close", V2(0, 0))) {
+    if (n->conn > 0 || n->remote || n->state == NODE_FAILED) {
+        if (igButton(n->conn > 0 || (n->remote && n->state != NODE_FAILED) ? "Disconnect" : "Close", V2(0, 0))) {
             node_close(n);
             ui->reconnect_at = 0;
             return;
@@ -650,9 +679,10 @@ static void draw_node(ui_t *ui)
         if (n->state == NODE_FAILED && !n->rebooting) {
             igSameLine(0, -1);
             if (igButton("Retry", V2(0, 0))) {
-                char name[32];
+                char name[32], id[13];
                 snprintf(name, sizeof(name), "%s", n->name);
-                connect_to(ui, n->addr, name);
+                snprintf(id, sizeof(id), "%s", n->node_id);
+                if (n->remote) connect_remote(ui, id, name); else connect_to(ui, n->addr, name);
             }
         }
     }
@@ -752,7 +782,11 @@ void ui_frame(ui_t *ui, double now)
 
     if (ui->reconnect_at > 0 && now >= ui->reconnect_at) {
         ui->reconnect_at = 0;
-        connect_to(ui, ui->reconnect_addr, ui->reconnect_name);
+        if (ui->reconnect_remote) {
+            connect_remote(ui, ui->reconnect_id, ui->reconnect_name);
+        } else {
+            connect_to(ui, ui->reconnect_addr, ui->reconnect_name);
+        }
     }
     if (ui->stats_tab && ui->node.state == NODE_READY && now >= ui->next_stats) {
         ui->next_stats = now + STATS_PERIOD_S;
@@ -777,13 +811,19 @@ void ui_frame(ui_t *ui, double now)
         igSpacing();
         live_draw_connection(ui->live);
         igSpacing();
+        char rid[13], rname[32];
+        if (live_draw_network(ui->live, rid, rname)) {
+            connect_remote(ui, rid, rname);
+        }
+        igSpacing();
         draw_system(ui);
     }
     igEndChild();
     igSameLine(0, -1);
     if (igBeginChild_Str("right", V2(0, -bottom), ImGuiChildFlags_Borders, 0)) {
         if (igBeginTabBar("views", 0)) {
-            if (igBeginTabItem("Configure", NULL, 0)) {
+            if (igBeginTabItem("Configure", NULL, ui->select_configure ? ImGuiTabItemFlags_SetSelected : 0)) {
+                ui->select_configure = false;
                 draw_node(ui);
                 igEndTabItem();
             }

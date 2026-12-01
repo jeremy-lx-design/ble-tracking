@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "bletrack_proto.h"
+#include "remote.h"
 #include "sha256.h"
 
 #define RPC_TIMEOUT_S 20.0
@@ -20,6 +21,8 @@ struct node_req {
 };
 
 static double s_now;
+
+static void on_info_cb_fwd(void *user, const cJSON *res, const cJSON *err);
 
 const char *node_state_name(node_state_t s)
 {
@@ -81,6 +84,33 @@ void node_open(node_t *n, blelink_t *ble, const bt_system_t *sys, uint64_t addr,
     }
 }
 
+void node_open_remote(node_t *n, mqtt_t *mq, const bt_system_t *sys, const char *prefix,
+                      const char *node_id, const char *name)
+{
+    node_close(n);
+    memset(n, 0, sizeof(*n));
+    n->sys = sys;
+    n->remote = true;
+    n->mq = mq;
+    n->conn = -1;
+    /* ids are echoed on a shared topic: start somewhere unlikely to collide */
+    n->next_id = 1000 + (int)(epoch_ms() % 900000);
+    snprintf(n->node_id, sizeof(n->node_id), "%s", node_id);
+    snprintf(n->name, sizeof(n->name), "%s", name ? name : node_id);
+    snprintf(n->topic_cmd, sizeof(n->topic_cmd), "%s/%s/node/%s/cmd", prefix, sys->id, node_id);
+    for (int i = 0; i < 6; i++) {
+        unsigned v;
+        sscanf(node_id + 2 * i, "%2x", &v);
+        n->addr = n->addr << 8 | v;
+    }
+    if (!mqtt_connected(mq)) {
+        set_status(n, NODE_FAILED, "not connected to the broker (Live data)");
+        return;
+    }
+    set_status(n, NODE_HANDSHAKE, "over network, waiting for the node...");
+    node_call(n, "info", NULL, on_info_cb_fwd, n);
+}
+
 void node_close(node_t *n)
 {
     if (n->conn > 0 && n->ble) {
@@ -122,6 +152,25 @@ static void send_frames(node_t *n, const char *msg, size_t len)
 
 int node_call(node_t *n, const char *method, cJSON *params, node_cb cb, void *user)
 {
+    if (n->remote) {
+        if (n->state == NODE_FAILED || n->state == NODE_IDLE || !mqtt_connected(n->mq)) {
+            cJSON_Delete(params);
+            return -1;
+        }
+        int id = n->next_id++;
+        char *env = remote_envelope(n->sys, id, method, params, &n->last_ts);
+        node_req_t *r = calloc(1, sizeof(*r));
+        r->id = id;
+        snprintf(r->method, sizeof(r->method), "%s", method);
+        r->cb = cb;
+        r->user = user;
+        r->deadline = s_now + RPC_TIMEOUT_S;
+        r->next = n->pending;
+        n->pending = r;
+        mqtt_publish(n->mq, n->topic_cmd, env, strlen(env), false);
+        cJSON_free(env);
+        return id;
+    }
     if (n->conn <= 0 || n->state == NODE_CONNECTING || n->state == NODE_FAILED) {
         cJSON_Delete(params);
         return -1;
@@ -285,6 +334,11 @@ static void on_info(void *user, const cJSON *res, const cJSON *err)
         set_status(n, NODE_UNADOPTED, "not adopted");
         return;
     }
+    if (n->remote) {
+        /* The node only answers requests signed with our key. */
+        become_ready(n);
+        return;
+    }
     if (!cJSON_IsString(sid) || strcmp(sid->valuestring, n->sys->id) != 0) {
         set_status(n, NODE_FOREIGN, "adopted by system \"%s\" (hold BOOT 10 s to factory reset)",
                    cJSON_IsString(sid) ? sid->valuestring : "?");
@@ -332,8 +386,25 @@ void node_adopt(node_t *n)
 
 /* ---- events ---- */
 
+bool node_handle_rsp(node_t *n, const char *node_id, const char *json)
+{
+    if (!n->remote || strcmp(n->node_id, node_id) != 0) {
+        return false;
+    }
+    on_message(n, json);
+    return true;
+}
+
+static void on_info_cb_fwd(void *user, const cJSON *res, const cJSON *err)
+{
+    on_info(user, res, err);
+}
+
 bool node_handle_event(node_t *n, const blelink_event_t *ev)
 {
+    if (n->remote) {
+        return false;
+    }
     if (n->conn <= 0 || ev->conn != n->conn) {
         return false;
     }

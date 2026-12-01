@@ -69,6 +69,7 @@ void settings_load(settings_t *s)
     get(o, "mqtt_pass", s->mqtt_pass, sizeof(s->mqtt_pass));
     get(o, "prefix", s->prefix, sizeof(s->prefix));
     get(o, "floorplan", s->floorplan, sizeof(s->floorplan));
+    get(o, "firmware", s->firmware, sizeof(s->firmware));
     s->autoconnect = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "autoconnect"));
     if (!s->prefix[0]) {
         snprintf(s->prefix, sizeof(s->prefix), "bletrack");
@@ -84,6 +85,7 @@ void settings_save(const settings_t *s)
     cJSON_AddStringToObject(o, "mqtt_pass", s->mqtt_pass);
     cJSON_AddStringToObject(o, "prefix", s->prefix);
     cJSON_AddStringToObject(o, "floorplan", s->floorplan);
+    cJSON_AddStringToObject(o, "firmware", s->firmware);
     cJSON_AddBoolToObject(o, "autoconnect", s->autoconnect);
     char *txt = cJSON_Print(o);
     cJSON_Delete(o);

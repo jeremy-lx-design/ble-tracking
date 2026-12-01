@@ -37,6 +37,9 @@ typedef enum {
 typedef struct {
     char    id[TRK_ADDR_LEN];
     char    name[32];
+    char    fw[32];        /* firmware version */
+    char    slot[8];       /* running app partition */
+    bool    ota;           /* has an OTA slot (can be updated remotely) */
     double  pos[3];
     bool    online;
     int     tx1m;

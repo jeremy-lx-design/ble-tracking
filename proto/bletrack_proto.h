@@ -72,7 +72,7 @@ BLETRACK_PACK_END
 #define BLETRACK_FRAME_MAX       512
 /* Frame size (header + payload) for a negotiated ATT MTU. */
 #define BLETRACK_FRAME_SIZE(mtu) ((mtu) - 3 < BLETRACK_FRAME_MAX ? (mtu) - 3 : BLETRACK_FRAME_MAX)
-#define BLETRACK_RPC_MAX_REQ     1024   /* app -> node message */
+#define BLETRACK_RPC_MAX_REQ     1536   /* app -> node message (incl. MQTT envelope) */
 #define BLETRACK_RPC_MAX_RESP    2048   /* node -> app message */
 
 /* ---- MQTT ---- */

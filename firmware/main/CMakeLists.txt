@@ -10,6 +10,7 @@ idf_component_register(
         "reporter.c"
         "ui.c"
         "json.c"
+        "ota.c"
     INCLUDE_DIRS
         "."
         "../../proto"
@@ -25,4 +26,5 @@ idf_component_register(
         esp_driver_gpio
         mqtt
         mbedtls
+        app_update
 )

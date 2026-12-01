@@ -37,7 +37,7 @@ static void set_defaults(node_config_t *c)
     c->scan_rssi_min = -100;
     c->report_period_ms = 1000;
 
-    c->beacon_interval_ms = 200;
+    c->beacon_interval_ms = 100;  /* more node-to-node samples (calibration) */
     c->beacon_tx_dbm = 20;      /* max on S3 and C6; range matters more than power here */
     c->beacon_tx_1m_dbm = -39;  /* typical at +20 dBm; refined by calibration */
 }

@@ -27,6 +27,7 @@ add_executable(bletrack
     src/node.c
     src/system.c
     src/settings.c
+    src/remote.c
     src/sha256.c)
 target_include_directories(bletrack PRIVATE src)
 target_link_libraries(bletrack PRIVATE cimgui blelink bletrack_common)

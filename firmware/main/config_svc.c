@@ -8,6 +8,7 @@
 #include "config_svc.h"
 
 #include <stdio.h>
+#include <sys/time.h>
 #include <string.h>
 
 #include "ble.h"
@@ -25,6 +26,7 @@
 #include "json.h"
 #include "mbedtls/sha256.h"
 #include "net.h"
+#include "ota.h"
 #include "node_config.h"
 #include "reporter.h"
 #include "stats.h"
@@ -92,6 +94,11 @@ static jsmntok_t            s_toks[MAX_TOKENS];
 static uint8_t              s_frame[BLE_ATT_MTU_MAX];
 static StackType_t          s_stack[RPC_STACK];
 static StaticTask_t         s_task;
+
+/* MQTT transport (RPC task only) */
+#define CONN_MQTT           0xffff
+static char                 s_mqtt_msg[MAX_REQ + 1];
+static uint64_t             s_last_ts;      /* replay protection */
 
 static esp_timer_handle_t   s_restart_timer;
 static volatile bool        s_restart_factory;
@@ -674,6 +681,23 @@ static bool m_factory_reset(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
     return true;
 }
 
+static bool m_ota_start(rpc_ctx_t *ctx, const jr_t *r, int p, jw_t *w)
+{
+    char sha_hex[65];
+    uint8_t sha[32];
+    int32_t size = 0;
+    bool bad = false;
+    if (!get_int(r, p, "size", 1024, 8 * 1024 * 1024, &size, &bad) ||
+        !jr_str(r, jr_find(r, p, "sha256"), sha_hex, sizeof(sha_hex)) || !from_hex(sha_hex, sha, 32)) {
+        FAIL(ERR_PARAM, "size and sha256 required");
+    }
+    const char *why = ota_start((size_t)size, sha);
+    if (why) {
+        FAIL(ERR_STATE, why);
+    }
+    return true;
+}
+
 typedef struct {
     const char *name;
     bool        needs_auth;
@@ -691,6 +715,7 @@ static const method_t s_methods[] = {
     { "stats",         true,  m_stats },
     { "reboot",        true,  m_reboot },
     { "factory_reset", true,  m_factory_reset },
+    { "ota.start",     true,  m_ota_start },
 };
 
 /* ------------------------------------------------------------------ */
@@ -704,21 +729,64 @@ static void restart_cb(void *arg)
     esp_restart();
 }
 
+static bool time_valid(uint64_t *now_ms)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    *now_ms = (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+    return tv.tv_sec > 1700000000;
+}
+
+/*
+ * MQTT envelope: {"msg":"<request JSON>","mac":"<hex HMAC-SHA256(key, msg)>"}.
+ * On success the request is in s_mqtt_msg. Unauthenticated messages are
+ * dropped silently.
+ */
+static bool open_envelope(const char *env, size_t len, size_t *out_len)
+{
+    const node_config_t *c = node_config();
+    jr_t r;
+    char mac_hex[65];
+    uint8_t got[32], want[32];
+    if (!c->adopted || !jr_parse(&r, env, len, s_toks, MAX_TOKENS) || !jr_is_obj(&r, 0) ||
+        !jr_str(&r, jr_find(&r, 0, "msg"), s_mqtt_msg, sizeof(s_mqtt_msg)) ||
+        !jr_str(&r, jr_find(&r, 0, "mac"), mac_hex, sizeof(mac_hex)) || !from_hex(mac_hex, got, 32)) {
+        ESP_LOGW(TAG, "mqtt rpc: malformed envelope");
+        return false;
+    }
+    *out_len = strlen(s_mqtt_msg);
+    hmac_sha256(c->key, NODE_KEY_LEN, (const uint8_t *)s_mqtt_msg, *out_len, want);
+    if (!ct_equal(got, want, 32)) {
+        ESP_LOGW(TAG, "mqtt rpc: bad signature");
+        return false;
+    }
+    return true;
+}
+
 static void handle(uint16_t conn, const char *msg, size_t len)
 {
     rpc_ctx_t ctx = { 0 };
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    conn_state_t *cs = find_conn(conn);
-    bool alive = cs != NULL;
-    if (alive) {
-        ctx.conn =   cs->conn;
-        ctx.authed = cs->authed;
-        memcpy(ctx.nonce, cs->nonce, NONCE_LEN);
-    }
-    xSemaphoreGive(s_lock);
-    if (!alive) {
-        return;
+    if (conn == CONN_MQTT) {
+        if (!open_envelope(msg, len, &len)) {
+            return;
+        }
+        msg = s_mqtt_msg;
+        ctx.conn = CONN_MQTT;
+        ctx.authed = true; /* signed with the system key */
+    } else {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        conn_state_t *cs = find_conn(conn);
+        bool alive = cs != NULL;
+        if (alive) {
+            ctx.conn =   cs->conn;
+            ctx.authed = cs->authed;
+            memcpy(ctx.nonce, cs->nonce, NONCE_LEN);
+        }
+        xSemaphoreGive(s_lock);
+        if (!alive) {
+            return;
+        }
     }
 
     jr_t r;
@@ -734,6 +802,18 @@ static void handle(uint16_t conn, const char *msg, size_t len)
     } else {
         jr_int(&r, jr_find(&r, 0, "id"), &id);
         p = jr_find(&r, 0, "p");
+        if (conn == CONN_MQTT) {
+            /* Replay protection: strictly increasing timestamps, and close to
+             * our clock once SNTP has set it. */
+            uint64_t ts = 0, now;
+            bool clock = time_valid(&now);
+            if (!jr_u64(&r, jr_find(&r, 0, "ts"), &ts) || ts <= s_last_ts ||
+                (clock && (ts + 300000 < now || ts > now + 300000))) {
+                ESP_LOGW(TAG, "mqtt rpc: stale or replayed request");
+                return;
+            }
+            s_last_ts = ts;
+        }
         for (size_t i = 0; i < sizeof(s_methods) / sizeof(s_methods[0]); i++) {
             if (strcmp(s_methods[i].name, m) == 0) {
                 meth = &s_methods[i];
@@ -781,7 +861,11 @@ static void handle(uint16_t conn, const char *msg, size_t len)
     jw_obj_end(&w);
 
     if (!w.err) {
-        send_message(conn, s_resp, w.len);
+        if (conn == CONN_MQTT) {
+            reporter_publish_rsp(s_resp, w.len);
+        } else {
+            send_message(conn, s_resp, w.len);
+        }
     }
     if (ok && ctx.reboot) {
         /* Give the response time to go out. */
@@ -798,6 +882,22 @@ static void rpc_task(void *arg)
             release_slot(job.slot);
         }
     }
+}
+
+bool config_svc_submit_mqtt(const char *data, size_t len)
+{
+    if (len > MAX_REQ) {
+        return false;
+    }
+    uint8_t slot;
+    if (xQueueReceive(s_free, &slot, 0) != pdTRUE) {
+        return false; /* busy */
+    }
+    memcpy(s_slots[slot], data, len);
+    s_slots[slot][len] = '\0';
+    rpc_job_t job = { .conn = CONN_MQTT, .slot = slot, .len = (uint16_t)len };
+    xQueueSend(s_jobs, &job, 0);
+    return true;
 }
 
 void config_svc_start(void)

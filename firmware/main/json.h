@@ -76,3 +76,6 @@ bool jr_int(const jr_t *r, int i, int32_t *out);
 bool jr_fixed(const jr_t *r, int i, int decimals, int32_t *out);
 
 bool jr_bool(const jr_t *r, int i, bool *out);
+
+/* Non-negative 64-bit integer (e.g. epoch milliseconds). */
+bool jr_u64(const jr_t *r, int i, uint64_t *out);

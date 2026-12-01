@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "net.h"
 #include "node_config.h"
+#include "ota.h"
 #include "report.h"
 #include "reporter.h"
 #include "scanner.h"
@@ -97,6 +98,7 @@ void app_main(void)
     ESP_ERROR_CHECK(node_config_init());
     ESP_LOGI(TAG, "bletrack node %s (%s)", node_id(), node_config()->name);
 
+    ota_init();
     scanner_init();
     net_init();
     ble_start();

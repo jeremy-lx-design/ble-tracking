@@ -1,6 +1,9 @@
 # Flash: every supported module has at least 4 MB
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# Two OTA slots (partitions.csv), rollback if a new image never comes up
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Bluetooth: NimBLE, BLE only
 CONFIG_BT_ENABLED=y

@@ -9,6 +9,7 @@ typedef struct {
     char mqtt_pass[64];
     char prefix[32];
     char floorplan[512];   /* path to floorplan.json */
+    char firmware[512];    /* node firmware image for OTA updates */
     bool autoconnect;
 } settings_t;
 

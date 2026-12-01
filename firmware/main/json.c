@@ -312,6 +312,23 @@ bool jr_int(const jr_t *r, int i, int32_t *out)
     return jr_fixed(r, i, 0, out);
 }
 
+bool jr_u64(const jr_t *r, int i, uint64_t *out)
+{
+    if (i < 0 || i >= r->n || r->t[i].type != JSMN_PRIMITIVE) {
+        return false;
+    }
+    uint64_t v = 0;
+    int n = 0;
+    for (int k = r->t[i].start; k < r->t[i].end; k++, n++) {
+        char c = r->js[k];
+        if (c < '0' || c > '9' || n >= 19) return false;
+        v = v * 10 + (uint64_t)(c - '0');
+    }
+    if (n == 0) return false;
+    *out = v;
+    return true;
+}
+
 bool jr_bool(const jr_t *r, int i, bool *out)
 {
     if (i < 0 || i >= r->n || r->t[i].type != JSMN_PRIMITIVE) {
