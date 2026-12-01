@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "jcl_json.h"
-#include "scanner.h"
+#include "jcl_scanner.h"
 
 /* Max size of one report message. A window with more devices is split. */
 #define REPORT_PART_MAX 4096
@@ -31,8 +31,8 @@ typedef struct {
 void report_begin(report_t *r, char *buf, size_t cap, report_publish_fn publish,
                   int64_t t_ms, uint32_t window_ms);
 
-/* scanner_cb_t compatible: ctx is the report_t. */
-void report_add(const scanner_entry_t *e, void *ctx);
+/* jcl_scan_cb_t compatible: ctx is the report_t. */
+void report_add(const jcl_scan_entry_t *e, void *ctx);
 
 /* Publish the final part. Returns the number of parts that failed to send. */
 int report_end(report_t *r);

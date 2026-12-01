@@ -9,9 +9,9 @@
 
 #include "bletrack_proto.h"
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "jcl_esp_base.h"
 #include "sdkconfig.h"
 #include "jcl_no_heap.h"
 
@@ -24,18 +24,17 @@ static node_config_t s_cfg;
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_buf;
 static nvs_handle_t s_nvs; /* opened once: nvs_open allocates */
-static char s_node_id[13];
 
 static void set_defaults(node_config_t *c)
 {
     memset(c, 0, sizeof(*c));
     c->version = NODE_CONFIG_VERSION;
-    snprintf(c->name, sizeof(c->name), "bletrack-%s", s_node_id + 8);
+    snprintf(c->name, sizeof(c->name), "bletrack-%s", jcl_device_id() + 8);
     c->role = BLETRACK_ROLE_SCANNER;
     c->led_enabled = true;
     strcpy(c->mqtt_prefix, BLETRACK_MQTT_DEFAULT_PREFIX);
     strcpy(c->ntp_server, "pool.ntp.org");
-    c->wifi_tx_dbm = CONFIG_BLETRACK_WIFI_TX_DBM;
+    c->wifi_tx_dbm = CONFIG_JCL_WIFI_TX_DBM;
 
     c->scan_interval_ms = 100;
     c->scan_window_ms = 100;
@@ -65,10 +64,6 @@ esp_err_t node_config_init(void)
     }
     ESP_ERROR_CHECK(err);
 
-    uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BT));
-    snprintf(s_node_id, sizeof(s_node_id), "%02x%02x%02x%02x%02x%02x",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
     set_defaults(&s_cfg);
 
@@ -173,5 +168,5 @@ esp_err_t node_config_net_restore(const node_net_t *n)
 
 const char *node_id(void)
 {
-    return s_node_id;
+    return jcl_device_id();
 }

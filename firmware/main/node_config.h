@@ -17,8 +17,8 @@
 /*
  * Persisted node configuration. Bump NODE_CONFIG_VERSION on layout change and
  * only ever append fields (node_config.c migrates older blobs by prefix).
- * User-facing fields are described in settings.c; change them through
- * settings_commit(), not node_config_save().
+ * User-facing fields are described in node_settings.c; change them through
+ * jcl_settings_commit(), not node_config_save().
  */
 typedef struct {
     uint32_t version;

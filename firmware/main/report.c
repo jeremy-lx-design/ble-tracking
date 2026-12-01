@@ -5,7 +5,7 @@
 
 /* Worst-case size of one entry:
  * {"a":"xxxxxxxxxxxx","at":1,"n":65535,"r":-127.0,"rmax":-127,"adv":"<62 hex>"}, */
-#define ENTRY_MAX (90 + 4 * SCANNER_ADV_MAX)
+#define ENTRY_MAX (90 + 4 * JCL_SCANNER_ADV_MAX)
 /* Closing: ],"end":true} */
 #define TAIL_MAX  16
 
@@ -48,7 +48,7 @@ void report_begin(report_t *r, char *buf, size_t cap, report_publish_fn publish,
     open_part(r);
 }
 
-void report_add(const scanner_entry_t *e, void *ctx)
+void report_add(const jcl_scan_entry_t *e, void *ctx)
 {
     report_t *r = ctx;
     if (r->in_part > 0 && jw_room(&r->w) < ENTRY_MAX + TAIL_MAX) {

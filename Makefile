@@ -6,7 +6,7 @@
 #   make all                  build app, editor and hub
 #   make firmware             build node firmware      (needs the ESP-IDF environment)
 #   make flash PORT=COM4      flash a node over USB    (needs the ESP-IDF environment)
-#   BOARD=ws-amoled-191       firmware / flash for another board (see firmware/boards)
+#   BOARD=ws-amoled-191       firmware / flash for another board (see libs/jcl-esp-boards/boards)
 #   make clean
 #
 # CONFIG=Debug keeps a console window with logs (default: Release).
@@ -68,7 +68,7 @@ run-editor: editor
 ifeq ($(BOARD),devkit)
 IDF_BOARD :=
 else
-IDF_BOARD := -B build-$(BOARD) -D SDKCONFIG=sdkconfig.$(BOARD) -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/$(BOARD).defaults"
+IDF_BOARD := -B build-$(BOARD) -D SDKCONFIG=sdkconfig.$(BOARD) -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;../libs/jcl-esp-boards/boards/$(BOARD).defaults"
 endif
 
 firmware:

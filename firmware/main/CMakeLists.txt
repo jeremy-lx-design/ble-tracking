@@ -2,42 +2,28 @@ idf_component_register(
     SRCS
         "main.c"
         "node_config.c"
-        "ble.c"
-        "scanner.c"
+        "node_settings.c"
+        "beacon.c"
+        "status_pages.c"
         "report.c"
-        "config_svc.c"
-        "net.c"
-        "reporter.c"
-        "ui.c"
-        "ota.c"
-        "settings.c"
-        "board.c"
-        "amoled.c"
-        "oled.c"
-        "osc.c"
-        "netguard.c"
     INCLUDE_DIRS
         "."
         "../../proto"
     REQUIRES
         jcl-json
-        jcl-fonts
         jcl-esp-base
+        jcl-esp-boards
+        jcl-devrpc
+        jcl-ota
+        jcl-settings
+        jcl-esp-connect
+        jcl-esp-ui
+        jcl-esp-displays
+        jcl-ble-observer
         bt
         nvs_flash
         esp_timer
         esp_system
-        esp_wifi
-        esp_netif
-        esp_event
         esp_app_format
-        esp_driver_gpio
-        mqtt
-        mbedtls
         app_update
-        esp_lcd
-        esp_driver_spi
-        esp_driver_i2c
-        esp_partition
-        lwip
 )

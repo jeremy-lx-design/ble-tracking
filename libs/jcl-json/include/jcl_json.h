@@ -48,7 +48,7 @@ static inline size_t jw_room(const jw_t *w) { return w->err ? 0 : w->cap - w->le
 
 /* ---- reader ---- */
 
-typedef struct {
+typedef struct jr {
     const char      *js;
     const jsmntok_t *t;
     int              n;     /* tokens parsed */
