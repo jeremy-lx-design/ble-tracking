@@ -189,8 +189,8 @@ Prefix default `bletrack`. `<sys>` = system ID, `<node>` = node MAC (12 hex).
 |------------------------------------|----------|--------|-------------------------------|
 | `<p>/<sys>/node/<node>/status`     | node→    | yes    | status JSON (QoS 0, every 30 s); LWT `{"online":false}` |
 | `<p>/<sys>/node/<node>/report`     | node→    | no     | report JSON (below)           |
-| `<p>/<sys>/device/<dev>/pos`       | hub→     | yes    | position estimate             |
-| `<p>/<sys>/hub/status`             | hub→     | yes    | hub status                    |
+| `<p>/<sys>/hub/state`              | hub→     | no     | model, nodes, links, devices (1 Hz) |
+| `<p>/<sys>/hub/status`             | hub→     | yes    | `{"online":bool}` (LWT)       |
 
 Report (v1, JSON). A window with many devices is split into several parts with
 the same `t`; the last part carries `"end": true`.
@@ -218,18 +218,25 @@ the same `t`; the last part carries `"end": true`.
 JSON for v1 so it's easy to debug with `mosquitto_sub`. A compact binary
 encoding can be added as `v: 2` if bandwidth turns out to matter.
 
-## Positioning (hub)
+## Positioning
 
-Phase 1: log-distance path-loss model per node, with `RSSI@1m` and the path-loss
-exponent fitted online from node-to-node beacon pairs and calibration points.
-Weighted nonlinear least squares over the nodes that heard a device, then a
-smoothing filter per device (EKF or particle filter).
+`common/tracker.c`, shared by the app and the hub.
 
-Phase 2: floorplan-aware. Wall attenuation from `floorplan.json`, and
-fingerprinting from calibration points.
+- Per (device, node) link: EMA of the window mean RSSI (positioning) and
+  Welford mean / variance over windows (calibration stats).
+- P0 (RSSI at 1 m) per transmitter: node beacon `tx1m`, iBeacon measured
+  power, advertised TX power - 41 dB, else a default (-59).
+- Model `rssi = P0 + b - 10 n log10(d)`, fitted from node-to-node links with
+  known distance: offset `b` only when all distances are similar, `b` and `n`
+  otherwise.
+- Position: ranges from the model, projected to the horizontal plane using an
+  assumed device height; weighted Gauss-Newton (weights 1/r^2) for 3+ nodes,
+  interpolation for 2, the node position for 1; then exponential smoothing.
+- Nodes are positioned too (from the other nodes), which gives a live accuracy
+  check against their known positions.
 
-Devices with rotating random addresses (phones) are tracked across rotations
-heuristically, using matching payload structure and position continuity.
+Next: per-receiver gain offsets, wall attenuation from the floorplan,
+fingerprinting from calibration points, and linking rotating random addresses.
 
 ## Desktop app
 
@@ -238,7 +245,8 @@ heuristically, using matching payload structure and position continuity.
   - Linux: BlueZ over D-Bus (C)
   - macOS: CoreBluetooth (Objective-C, one file)
   - Windows: WinRT `Windows.Devices.Bluetooth` (C++/WinRT, one file)
-- MQTT client for the live view (library to be decided).
+- Live view over MQTT with `common/mqtt.c` (minimal MQTT 3.1.1, QoS 0, no TLS
+  yet).
 - Screens: node list (nearby over BLE plus known over MQTT), adopt and
   configure, node stats, live map with floorplan, nodes and devices.
 

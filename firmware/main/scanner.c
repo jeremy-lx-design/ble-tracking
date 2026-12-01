@@ -7,11 +7,14 @@
 #include "node_config.h"
 #include "no_heap.h"
 
-#define EVICT_AFTER_US (30LL * 1000 * 1000)
+#define EVICT_AFTER_US      (30LL * 1000 * 1000)
+/* Resend an unchanged payload this often, so late subscribers learn it. */
+#define ADV_REFRESH_US      (30LL * 1000 * 1000)
 
 typedef struct {
     bool used;
     int64_t last_seen_us;
+    int64_t sent_at_us;     /* when the payload was last included in a report */
     uint32_t sent_hash;     /* hash of the last adv payload included in a report */
     uint32_t cur_hash;
     scanner_entry_t e;
@@ -68,6 +71,7 @@ void scanner_on_adv(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
         if (!s->used) {
             s->used = true;
             s->sent_hash = 0;
+            s->sent_at_us = 0;
             memset(&s->e, 0, sizeof(s->e));
             memcpy(s->e.addr, addr, 6);
             s->e.addr_type = addr_type;
@@ -135,8 +139,11 @@ int scanner_flush(scanner_cb_t cb, void *ctx, scanner_stats_t *stats)
             continue;
         }
         scanner_entry_t copy = s->e;
-        copy.adv_changed = (s->cur_hash != s->sent_hash);
-        s->sent_hash = s->cur_hash;
+        copy.adv_changed = s->cur_hash != s->sent_hash || now - s->sent_at_us > ADV_REFRESH_US;
+        if (copy.adv_changed) {
+            s->sent_hash = s->cur_hash;
+            s->sent_at_us = now;
+        }
         s->e.count = 0;
         s->e.rssi_sum = 0;
         taskEXIT_CRITICAL(&s_lock);

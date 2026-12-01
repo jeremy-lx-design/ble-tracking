@@ -43,19 +43,22 @@ idf.py set-target esp32c6   # or esp32s3
 idf.py build flash monitor
 ```
 
-### Desktop app
+### Desktop app and hub
 
-CMake 3.20+ and a C/C++ toolchain. Dependencies (GLFW, cimgui, cJSON) are
-fetched at configure time.
+CMake 3.20+ and a C/C++ toolchain, from the repository root. Dependencies
+(cJSON, and for the app GLFW + cimgui) are fetched at configure time.
 
 ```
-cd app
 cmake -S . -B build
 cmake --build build --config Release
 ```
 
-Windows needs Visual Studio 2022 (C++/WinRT, Windows SDK). Linux (BlueZ) and
-macOS (CoreBluetooth) BLE backends are not written yet.
+This builds `bletrack` (the app) and `bletrack-hub`. Use
+`-DBLETRACK_BUILD_APP=OFF` to build only the hub (e.g. on a server).
+
+Windows needs Visual Studio 2022 (C++/WinRT, Windows SDK) for the app's BLE
+backend. Linux (BlueZ) and macOS (CoreBluetooth) BLE backends are not written
+yet; the hub builds everywhere.
 
 ## Using it
 
@@ -64,7 +67,33 @@ macOS (CoreBluetooth) BLE backends are not written yet.
    *Adopt*. The first run of the app creates your system (id + key).
 3. *Network* tab: scan, pick your Wi-Fi, enter the password and your MQTT
    broker, *Apply*. The node reboots and connects (LED dim green).
-4. Reports appear on `bletrack/<system>/node/<node>/report`.
+4. In the app's *Live data* section, enter the same broker and *Connect*.
+5. Load a floorplan (see `docs/examples/floorplan.json`), then for each node:
+   connect to it and use *Map > Place* to click its position (or type it in
+   *General*).
+6. *Map*, *Devices* and *Links* show live data. *Record* saves every node
+   message to a JSONL file in the app's config folder.
+
+The app runs the tracking engine itself, so no hub is needed to see positions.
+Run the hub to publish positions for other consumers:
+
+```
+bletrack-hub --broker mqtt://192.168.1.10:1883 --system sys-xxxxxx [--record log.jsonl]
+```
+
+It publishes `bletrack/<system>/hub/state` every second (model, nodes,
+node-to-node links, devices with positions).
+
+## Calibrating
+
+Nodes hear each other's beacons; with known node positions every node pair is
+a calibration sample. The *Links* tab shows each pair's mean / std RSSI, the
+distance, the model prediction and the residual.
+
+- Nodes all at the same distance (e.g. an equilateral triangle) calibrate the
+  1 m reference (`b`, "offset" fit).
+- Nodes at several different distances also fit the path-loss exponent `n`
+  ("full" fit).
 
 ## Coordinate system
 

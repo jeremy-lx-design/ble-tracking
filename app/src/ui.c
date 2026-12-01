@@ -10,6 +10,8 @@
 
 #include "bletrack_proto.h"
 #include "node.h"
+#include "settings.h"
+#include "ui_live.h"
 
 #define MAX_SEEN        64
 #define SEEN_TIMEOUT_S  15.0
@@ -90,6 +92,9 @@ struct ui {
     char         reconnect_name[32];
 
     bool         show_key;
+
+    settings_t   set;
+    live_t      *live;
     char         imp_id[SYSTEM_ID_MAX];
     char         imp_key[65];
 };
@@ -116,6 +121,8 @@ ui_t *ui_create(blelink_t *ble, bt_system_t *sys, const char *startup_error)
     if (ble) {
         blelink_scan_start(ble);
     }
+    settings_load(&ui->set);
+    ui->live = live_create(&ui->set, sys);
     return ui;
 }
 
@@ -125,6 +132,7 @@ void ui_destroy(ui_t *ui)
         return;
     }
     node_close(&ui->node);
+    live_destroy(ui->live);
     free(ui);
 }
 
@@ -701,6 +709,28 @@ static void draw_node(ui_t *ui)
 }
 
 /* ------------------------------------------------------------------ */
+/* Map                                                                 */
+
+static void draw_map(ui_t *ui)
+{
+    node_t *n = &ui->node;
+    const char *id = NULL;
+    if (n->state == NODE_READY && n->config) {
+        id = jstr(n->info, "id", NULL);
+    }
+    double xy[2];
+    if (live_draw_map(ui->live, id, n->name, xy)) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON *pos = cJSON_AddArrayToObject(p, "pos");
+        cJSON_AddItemToArray(pos, cJSON_CreateNumber(xy[0]));
+        cJSON_AddItemToArray(pos, cJSON_CreateNumber(xy[1]));
+        cJSON_AddItemToArray(pos, cJSON_CreateNumber(ui->form.pos[2]));
+        node_call(n, "config.set", p, on_saved, ui);
+        toast(ui, "Moving %s to %.2f, %.2f", n->name, xy[0], xy[1]);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Frame                                                               */
 
 void ui_frame(ui_t *ui, double now)
@@ -718,6 +748,7 @@ void ui_frame(ui_t *ui, double now)
         }
     }
     node_tick(&ui->node, now);
+    live_tick(ui->live, now);
 
     if (ui->reconnect_at > 0 && now >= ui->reconnect_at) {
         ui->reconnect_at = 0;
@@ -744,12 +775,32 @@ void ui_frame(ui_t *ui, double now)
     if (igBeginChild_Str("left", V2(left_w, -bottom), ImGuiChildFlags_Borders, 0)) {
         draw_nodes(ui);
         igSpacing();
+        live_draw_connection(ui->live);
+        igSpacing();
         draw_system(ui);
     }
     igEndChild();
     igSameLine(0, -1);
     if (igBeginChild_Str("right", V2(0, -bottom), ImGuiChildFlags_Borders, 0)) {
-        draw_node(ui);
+        if (igBeginTabBar("views", 0)) {
+            if (igBeginTabItem("Configure", NULL, 0)) {
+                draw_node(ui);
+                igEndTabItem();
+            }
+            if (igBeginTabItem("Map", NULL, 0)) {
+                draw_map(ui);
+                igEndTabItem();
+            }
+            if (igBeginTabItem("Devices", NULL, 0)) {
+                live_draw_devices(ui->live);
+                igEndTabItem();
+            }
+            if (igBeginTabItem("Links", NULL, 0)) {
+                live_draw_links(ui->live);
+                igEndTabItem();
+            }
+            igEndTabBar();
+        }
     }
     igEndChild();
 

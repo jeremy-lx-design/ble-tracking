@@ -1,0 +1,48 @@
+/*
+ * floorplan.json: walls (segments), rooms (polygons) and calibration points,
+ * all in meters in the shared floorplan frame. See docs/examples/.
+ */
+#ifndef BLETRACK_FLOORPLAN_H
+#define BLETRACK_FLOORPLAN_H
+
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    double a[2], b[2];
+    char   material[24];
+} fp_wall_t;
+
+typedef struct {
+    char    name[32];
+    double *pts;       /* x0,y0,x1,y1,... */
+    int     n;
+} fp_room_t;
+
+typedef struct {
+    char   id[32];
+    double pos[3];
+} fp_point_t;
+
+typedef struct {
+    fp_wall_t  *walls;
+    int         n_walls;
+    fp_room_t  *rooms;
+    int         n_rooms;
+    fp_point_t *points;
+    int         n_points;
+    double      min[2], max[2];  /* bounding box */
+    bool        loaded;
+} floorplan_t;
+
+bool fp_load(floorplan_t *fp, const char *path, char *err, int errcap);
+void fp_free(floorplan_t *fp);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
